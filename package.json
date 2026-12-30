@@ -1,6 +1,6 @@
 {
     "name": "@podboxes/podbox",
-    "version": "1.0.0-alpha.1",
+    "version": "1.0.0-alpha.3",
     "description": "Boxes full of useful things",
     "author": "Posey Labs <code@posey.ai>",
     "main": "null",
@@ -25,12 +25,12 @@
     },
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/podbox/podbox.git"
+        "url": "git+https://github.com/podboxes/podbox.git"
     },
     "bugs": {
-        "url": "https://github.com/podbox/podbox/issues"
+        "url": "https://github.com/podboxes/podbox/issues"
     },
-    "homepage": "https://github.com/podbox/podbox#readme",
+    "homepage": "https://github.com/podboxes/podbox#readme",
     "packageManager": "bun@1.4.5",
     "workspaces": [
         "boxes/*"

@@ -2,17 +2,17 @@
   "name": "gluebot-vscode",
   "displayName": "Gluebot",
   "description": "Flat-file markdown agent board in VS Code, Cursor, and Antigravity IDE. Works with .board/, board/, or tools/planner/board/.",
-  "version": "0.1.0",
+  "version": "1.0.0-alpha.3",
   "publisher": "podbox",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/podbox/podbox.git",
+    "url": "git+https://github.com/podboxes/podbox.git",
     "directory": "boxes/extensions/gluebot"
   },
   "bugs": {
-    "url": "https://github.com/podbox/podbox/issues"
+    "url": "https://github.com/podboxes/podbox/issues"
   },
-  "homepage": "https://github.com/podbox/podbox/tree/main/boxes/extensions/gluebot#readme",
+  "homepage": "https://github.com/podboxes/podbox/tree/main/boxes/extensions/gluebot#readme",
   "keywords": [
     "kanban",
     "markdown",

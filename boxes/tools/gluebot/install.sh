@@ -4,16 +4,16 @@
 # Usage:
 #   curl -fsSL https://boxes.podbox.io/install/gluebot | sh
 #   # or straight from GitHub:
-#   curl -fsSL https://raw.githubusercontent.com/podbox/podbox/main/boxes/tools/gluebot/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/podboxes/podbox/refs/heads/main/boxes/tools/gluebot/install.sh | sh
 #
 # Environment variables:
 #   GLUEBOT_VERSION      Version to install (default: latest release)
 #   GLUEBOT_INSTALL_DIR  Destination directory (default: /usr/local/bin if root, else $HOME/.local/bin)
-#   GLUEBOT_REPO         GitHub repo slug (default: podbox/podbox)
+#   GLUEBOT_REPO         GitHub repo slug (default: podboxes/podbox)
 
 set -eu
 
-REPO="${GLUEBOT_REPO:-podbox/podbox}"
+REPO="${GLUEBOT_REPO:-podboxes/podbox}"
 TAG_PREFIX="gluebot-v"
 
 log() {

@@ -1,6 +1,6 @@
 # podbox
 
-Boxes full of useful things. A monorepo of standalone tools, editor extensions, and apps by [Posey Labs](https://github.com/podbox/podbox).
+Boxes full of useful things. A monorepo of standalone tools, editor extensions, and apps by [Posey Labs](https://github.com/podboxes/podbox).
 
 ## Repository Layout
 

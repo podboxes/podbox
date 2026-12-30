@@ -12,7 +12,7 @@ https://boxes.podbox.io/install/gluebot/
 curl -fsSL https://boxes.podbox.io/install/gluebot | sh
 ```
 
-*(Or directly from GitHub: `curl -fsSL https://raw.githubusercontent.com/podbox/podbox/main/boxes/tools/gluebot/install.sh | sh`.)*
+*(Or directly from GitHub: `curl -fsSL https://raw.githubusercontent.com/podboxes/podbox/refs/heads/main/boxes/tools/gluebot/install.sh | sh`.)*
 
 Installs to `~/.local/bin/gluebot` (or `/usr/local/bin/gluebot` when run as root). Override with `GLUEBOT_INSTALL_DIR` or pin a release with `GLUEBOT_VERSION=1.0.0-beta.1`.
 
