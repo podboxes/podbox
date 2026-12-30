@@ -20,18 +20,19 @@ permissions:
 
 env:
   GIT_DEFAULT_HASH: sha256
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   prepare:
     name: Resolve version & tag
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     outputs:
       should_release: ${{ steps.meta.outputs.should_release }}
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -84,10 +85,10 @@ jobs:
     name: Build, publish & release
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 

@@ -20,18 +20,19 @@ permissions:
 
 env:
   GIT_DEFAULT_HASH: sha256
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   prepare:
     name: Resolve version & tag
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     outputs:
       should_release: ${{ steps.meta.outputs.should_release }}
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -90,19 +91,24 @@ jobs:
       matrix:
         include:
           - target: linux-x86_64
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - target: linux-arm64
-            os: ubuntu-22.04-arm
-          - target: darwin-arm64
-            os: macos-15
-          - target: darwin-x86_64
-            os: macos-15-intel
+            os: ubuntu-24.04-arm
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Ensure Clang 16+ is installed
+        shell: bash
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang lld
+          fi
+          clang --version
 
       - name: Install Blood
         shell: bash
@@ -150,7 +156,7 @@ jobs:
     name: Publish GitHub Release
     needs: [prepare, build]
     if: needs.prepare.outputs.should_release == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
