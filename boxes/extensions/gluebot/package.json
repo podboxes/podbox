@@ -1,0 +1,273 @@
+{
+  "name": "gluebot-vscode",
+  "displayName": "Gluebot",
+  "description": "Flat-file markdown agent board in VS Code, Cursor, and Antigravity IDE. Works with .board/, board/, or tools/planner/board/.",
+  "version": "0.1.0",
+  "publisher": "podbox",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/podbox/podbox.git",
+    "directory": "boxes/extensions/gluebot"
+  },
+  "bugs": {
+    "url": "https://github.com/podbox/podbox/issues"
+  },
+  "homepage": "https://github.com/podbox/podbox/tree/main/boxes/extensions/gluebot#readme",
+  "keywords": [
+    "kanban",
+    "markdown",
+    "agents",
+    "mcp",
+    "planner",
+    "gluebot"
+  ],
+  "extensionKind": [
+    "workspace",
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": false
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "license": "AGPL-3.0",
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:gluebot.board"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "gluebot",
+          "title": "Gluebot",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "gluebot": [
+        {
+          "id": "gluebot.board",
+          "name": "Board",
+          "when": "workspaceFolderCount != 0"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "gluebot.refresh",
+        "title": "Refresh board",
+        "category": "Gluebot",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "gluebot.boardFilters",
+        "title": "Filter board…",
+        "category": "Gluebot",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "gluebot.clearBoardFilters",
+        "title": "Clear board filters",
+        "category": "Gluebot",
+        "icon": "$(filter-filled)"
+      },
+      {
+        "command": "gluebot.addProposal",
+        "title": "New proposal",
+        "category": "Gluebot",
+        "icon": "$(add)"
+      },
+      {
+        "command": "gluebot.startRole",
+        "title": "Start role session…",
+        "category": "Gluebot",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "gluebot.setPriority",
+        "title": "Set priority",
+        "category": "Gluebot",
+        "icon": "$(flag)"
+      },
+      {
+        "command": "gluebot.moveTask",
+        "title": "Move to folder…",
+        "category": "Gluebot",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "gluebot.archiveTask",
+        "title": "Archive",
+        "category": "Gluebot",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "gluebot.restoreTask",
+        "title": "Restore to Done",
+        "category": "Gluebot",
+        "icon": "$(history)"
+      },
+      {
+        "command": "gluebot.deleteTask",
+        "title": "Delete task",
+        "category": "Gluebot",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "gluebot.toggleApproval",
+        "title": "Toggle needs approval",
+        "category": "Gluebot",
+        "icon": "$(bell)"
+      },
+      {
+        "command": "gluebot.promoteProposal",
+        "title": "Promote to backlog",
+        "category": "Gluebot",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "gluebot.rejectProposal",
+        "title": "Reject (archive)",
+        "category": "Gluebot",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "gluebot.deleteProposal",
+        "title": "Delete permanently",
+        "category": "Gluebot",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "gluebot.diagnose",
+        "title": "Diagnose extension host",
+        "category": "Gluebot"
+      },
+      {
+        "command": "gluebot.openItem",
+        "title": "Open",
+        "category": "Gluebot"
+      }
+    ],
+    "configuration": {
+      "title": "Gluebot",
+      "properties": {
+        "gluebot.boardDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional workspace-relative path to the board directory (e.g. .board or board). Leave empty to auto-discover .board/, board/, or tools/planner/board/."
+        }
+      }
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "gluebot.boardFilters",
+          "when": "view == gluebot.board",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gluebot.clearBoardFilters",
+          "when": "view == gluebot.board",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gluebot.startRole",
+          "when": "view == gluebot.board",
+          "group": "navigation@2"
+        },
+        {
+          "command": "gluebot.refresh",
+          "when": "view == gluebot.board",
+          "group": "navigation@3"
+        },
+        {
+          "command": "gluebot.addProposal",
+          "when": "view == gluebot.board",
+          "group": "navigation@4"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "gluebot.addProposal",
+          "when": "view == gluebot.board && viewItem == proposalsSection",
+          "group": "inline"
+        },
+        {
+          "command": "gluebot.promoteProposal",
+          "when": "view == gluebot.board && viewItem == proposalItem",
+          "group": "1_proposal@1"
+        },
+        {
+          "command": "gluebot.rejectProposal",
+          "when": "view == gluebot.board && viewItem == proposalItem",
+          "group": "1_proposal@2"
+        },
+        {
+          "command": "gluebot.deleteProposal",
+          "when": "view == gluebot.board && (viewItem == proposalItem || viewItem == rejectedProposalItem)",
+          "group": "1_proposal@3"
+        },
+        {
+          "command": "gluebot.setPriority",
+          "when": "view == gluebot.board && (viewItem =~ /^task:/ || viewItem == proposalItem || viewItem == rejectedProposalItem)",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "gluebot.moveTask",
+          "when": "view == gluebot.board && viewItem =~ /^task:/",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "gluebot.toggleApproval",
+          "when": "view == gluebot.board && viewItem =~ /^task:/",
+          "group": "2_edit@3"
+        },
+        {
+          "command": "gluebot.archiveTask",
+          "when": "view == gluebot.board && viewItem == task:done",
+          "group": "2_edit@4"
+        },
+        {
+          "command": "gluebot.restoreTask",
+          "when": "view == gluebot.board && viewItem == task:archive",
+          "group": "2_edit@4"
+        },
+        {
+          "command": "gluebot.deleteTask",
+          "when": "view == gluebot.board && viewItem =~ /^task:/",
+          "group": "2_edit@5"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --platform=node --format=cjs --sourcemap --log-level=warning",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --platform=node --format=cjs --sourcemap --watch",
+    "package": "bun run compile && bunx @vscode/vsce package --no-dependencies",
+    "test": "bun test src/",
+    "lint": "biome lint .",
+    "format": "biome format --write ."
+  },
+  "dependencies": {
+    "gray-matter": "^4.0.3"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.5",
+    "@types/node": "^22",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

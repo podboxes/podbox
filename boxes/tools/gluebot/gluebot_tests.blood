@@ -1,0 +1,449 @@
+// Hermetic unit tests for gluebot using `std.sys.MemFs` and sans-I/O `mcp.Session`.
+namespace gluebot
+
+test "frontmatter parse, serialize, and date quoting" {
+    let raw = """
+---
+id: TASK-042
+title: "Fix: colon in title"
+status: backlog
+priority: high
+lane: core
+blocked_by: [TASK-001, TASK-002]
+needs_approval: true
+updated: 2026-12-29
+---
+
+## Definition of Done
+
+- [x] First check done
+- [ ] Second check pending
+"""
+    let doc = parse_doc(raw)
+    assert doc.has_frontmatter
+    assert !doc.unclosed
+    assert doc_get(doc, "id") == "TASK-042"
+    assert doc_get(doc, "title") == "Fix: colon in title"
+    assert doc_get_bool(doc, "needs_approval")
+    let deps = doc_get_list(doc, "blocked_by")
+    assert deps.len() == 2
+    assert deps[0] == "TASK-001"
+    assert deps[1] == "TASK-002"
+
+    let dod = parse_dod(doc.body)
+    assert dod.total == 2
+    assert dod.checked == 1
+    assert dod.unchecked.len() == 1
+    assert dod.unchecked[0] == "Second check pending"
+
+    let out = serialize_doc(doc, task_frontmatter_keys())
+    assert out.contains("updated: \"2026-12-29\"")
+    assert out.contains("blocked_by: [TASK-001, TASK-002]")
+}
+
+test "full board lifecycle with MemFs (init -> propose -> promote -> claim -> return -> complete)" {
+    provide { std.sys.MemFs } {
+        let created = init_board("/repo", ".board", ["core", "ui"], "all")?
+        assert created.len() > 0
+        assert std.sys.Fs.exists("/repo/.gluebot.toml")?
+        assert std.sys.Fs.exists("/repo/.agents/skills/scout/SKILL.md")?
+        assert std.sys.Fs.exists("/repo/.claude/skills/pm/SKILL.md")?
+        assert std.sys.Fs.exists("/repo/.cursor/rules/gluebot.mdc")?
+
+        let cfg = load_config("/repo")
+        assert cfg.board_dir == "/repo/.board"
+        assert next_id(cfg, "PROP") == "PROP-001"
+        assert next_id(cfg, "TASK") == "TASK-001"
+
+        // Create two proposals (one defect, one enhancement).
+        let p1 = create_proposal(
+            cfg,
+            "Crash on empty config",
+            "defect",
+            "critical",
+            "core",
+            "scout",
+            "config.blood panics on blank input",
+            "Guard empty config lines before indexing.",
+            ["Add guard and unit test"],
+            ["config.blood"],
+            "2026-12-29",
+        )?
+        assert p1.id == "PROP-001"
+        assert p1.section == "proposals"
+        assert next_id(cfg, "PROP") == "PROP-002"
+
+        let p2 = create_proposal(
+            cfg,
+            "Add compact status view",
+            "enhancement",
+            "normal",
+            "ui",
+            "scout",
+            "Status output is verbose in narrow terminals",
+            "Add compact status format.",
+            ["Add compact formatter"],
+            ["main.blood"],
+            "2026-12-29",
+        )?
+        assert p2.id == "PROP-002"
+
+        // Promote PROP-001 -> TASK-001 (bug- slug, kind: bug, archived in proposals/promoted/).
+        let prom1 = promote_proposal(
+            cfg,
+            "PROP-001",
+            "core",
+            "critical",
+            [],
+            ["Guard empty config", "Add unit test"],
+            "",
+            false,
+            "2026-12-29",
+        )?
+        assert prom1.task_id == "TASK-001"
+        assert prom1.task_kind == "bug"
+        assert prom1.task_path.contains("bug-crash-on-empty-config.md")
+        assert !std.sys.Fs.exists("/repo/.board/proposals/${p1.filename}")?
+        assert std.sys.Fs.exists(prom1.proposal_archive_path)?
+
+        // Promote PROP-002 blocked by TASK-001.
+        let prom2 = promote_proposal(
+            cfg,
+            "PROP-002",
+            "ui",
+            "normal",
+            ["TASK-001"],
+            ["Add compact view"],
+            "",
+            false,
+            "2026-12-29",
+        )?
+        assert prom2.task_id == "TASK-002"
+
+        // Next PROP ID must skip promoted PROP-001 & PROP-002!
+        assert next_id(cfg, "PROP") == "PROP-003"
+        assert next_id(cfg, "TASK") == "TASK-003"
+
+        // Supervisor pick chooses critical/core [TASK-001], skipping blocked TASK-002.
+        let snap1 = scan_board(cfg)
+        assert snap1.counts.proposals == 0
+        assert snap1.counts.promoted == 2
+        assert snap1.counts.backlog == 2
+        assert snap1.counts.blocked == 1
+        assert snap1.counts.eligible == 1
+        assert snap1.next_pick is .Some(_)
+        if snap1.next_pick is .Some(pick) {
+            assert pick.priority == "critical"
+            assert pick.lane == "core"
+            assert pick.eligible_ids.len() == 1
+            assert pick.eligible_ids[0] == "TASK-001"
+        }
+
+        // Claiming blocked TASK-002 fails.
+        let blocked_claim_failed = false
+        let _ = claim_task(cfg, "TASK-002", "2026-12-29") catch {
+            BoardError { .. } => {
+                blocked_claim_failed = true
+                ""
+            },
+            _ => ?,
+        }
+        assert blocked_claim_failed
+
+        // Claim TASK-001, return it, then re-claim it.
+        let _ = claim_task(cfg, "TASK-001", "2026-12-29")?
+        assert !std.sys.Fs.exists(prom1.task_path)?
+        let _ = return_task(cfg, "TASK-001", "Waiting on repro", "2026-12-29")?
+        let ip_path = claim_task(cfg, "TASK-001", "2026-12-29")?
+
+        // Completing without checked DoD fails unless force=true.
+        let dod_guard_triggered = false
+        let _ = complete_task(cfg, "TASK-001", "done", false, "2026-12-29") catch {
+            BoardError { .. } => {
+                dod_guard_triggered = true
+                CompleteResult { task_id: "", done_path: "", unblocked_ids: [] }
+            },
+            _ => ?,
+        }
+        assert dod_guard_triggered
+
+        // Check DoD boxes and complete cleanly -> unblocks TASK-002.
+        let ip_raw = std.sys.Fs.read_text(ip_path)?
+        write_text_file(ip_path, ip_raw.replace("- [ ] ", "- [x] "))?
+        let done_res = complete_task(cfg, "TASK-001", "Fixed guard and added test.", false, "2026-12-29")?
+        assert done_res.task_id == "TASK-001"
+        assert done_res.unblocked_ids.len() == 1
+        assert done_res.unblocked_ids[0] == "TASK-002"
+        assert std.sys.Fs.exists(done_res.done_path)?
+
+        // Lint should report 0 issues across the entire board.
+        let issues = lint_board(cfg, false)
+        assert issues.is_empty()
+    }
+}
+
+test "lint detects and auto-fixes formatting issues" {
+    provide { std.sys.MemFs } {
+        let _ = init_board("/repo", ".board", ["core"], "none")?
+        let cfg = load_config("/repo")
+        let bad = """
+---
+id:TASK-001
+title: Bad formatting   
+status: backlog
+priority: normal
+lane: core
+updated: 2026-12-29
+---
+
+## Definition of Done
+
+- [ ] Something
+"""
+        write_text_file("/repo/.board/backlog/TASK-001-bad.md", bad)?
+        let found = lint_board(cfg, false)
+        assert found.len() >= 3
+
+        let fixed = lint_board(cfg, true)
+        assert fixed.len() >= 3
+        let after = lint_board(cfg, false)
+        assert after.is_empty()
+    }
+}
+
+test "mcp session handles initialize, tools/list, tools/call, prompts/get, resources/read" {
+    provide { std.sys.MemFs } {
+        let _ = init_board("/repo", ".board", ["core"], "none")?
+        let cfg = load_config("/repo")
+        let session = build_mcp_session()?
+
+        // Handshake
+        let init_msg = """
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}
+"""
+        let _ = session.feed(std.bytes.of_str(init_msg.trim()))
+        let init_out = drain_outbound(mut session)
+        assert init_out.contains("gluebot")
+
+        // List tools
+        let _ = session.feed(std.bytes.of_str("""
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+""".trim()))
+        let tools_out = drain_outbound(mut session)
+        assert tools_out.contains("board_status")
+        assert tools_out.contains("promote_proposal")
+        assert tools_out.contains("complete_task")
+
+        // Create proposal via tool call
+        let create_req = """
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_proposal","arguments":{"title":"MCP created idea","category":"enhancement","priority":"high","suggested_lane":"core"}}}
+"""
+        let ev_create = session.feed(std.bytes.of_str(create_req.trim()))
+        assert ev_create is .Some(_)
+        if ev_create is .Some(ev) {
+            handle_mcp_event(mut session, cfg, "2026-12-29", ev)
+        }
+        let create_out = drain_outbound(mut session)
+        assert create_out.contains("PROP-001")
+
+        // Get prompt
+        let prompt_req = """
+{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"scout","arguments":{"focus":"auth","mode":"defect"}}}
+"""
+        let ev_prompt = session.feed(std.bytes.of_str(prompt_req.trim()))
+        assert ev_prompt is .Some(_)
+        if ev_prompt is .Some(ev) {
+            handle_mcp_event(mut session, cfg, "2026-12-29", ev)
+        }
+        let prompt_out = drain_outbound(mut session)
+        assert prompt_out.contains("Scout session (defect)")
+        assert prompt_out.contains("auth")
+
+        // Read resource
+        let res_req = """
+{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"gluebot://status"}}
+"""
+        let ev_res = session.feed(std.bytes.of_str(res_req.trim()))
+        assert ev_res is .Some(_)
+        if ev_res is .Some(ev) {
+            handle_mcp_event(mut session, cfg, "2026-12-29", ev)
+        }
+        let res_out = drain_outbound(mut session)
+        assert res_out.contains("proposals")
+    }
+}
+
+fn drain_outbound(mut session: mcp.Session) -> str {
+    let out = ""
+    let msgs = session.take_outbound()
+    for msg in msgs {
+        let s = msg.bytes.to_str() catch { std.Malformed { .. } => "<invalid-utf8>" }
+        out.push(s)
+        out.push("\n")
+    }
+    out
+}
+
+fn make_test_task(id: str, lane: str, priority: str, move blocked_by: Vec<str>) -> BoardItem {
+    BoardItem {
+        id: id.clone(),
+        title: "Task $id",
+        filename: "$id.md",
+        rel_path: ".board/backlog/$id.md",
+        kind: "task",
+        section: "backlog",
+        status: "backlog",
+        priority: priority.clone(),
+        lane: lane.clone(),
+        suggested_lane: "",
+        category: "enhancement",
+        task_kind: "task",
+        blocked_by: blocked_by,
+        needs_approval: false,
+        promoted_from: "",
+        promoted_to: "",
+        submitted_by: "",
+        related_tasks: [],
+        layers_touched: [],
+        updated: "2026-12-29",
+        dod_total: 1,
+        dod_checked: 0,
+        dod_unchecked: ["done"],
+    }
+}
+
+test "supervisor_pick ranks priority first, then lane count, then lanes.md tie-break" {
+    let lanes: Vec<str> = ["alpha", "beta", "gamma"]
+    let items: Vec<BoardItem> = [
+        // Blocked critical task must be skipped
+        make_test_task("TASK-001", "alpha", "critical", ["TASK-099"]),
+        // Two eligible high tasks in beta vs one in alpha -> beta wins
+        make_test_task("TASK-002", "alpha", "high", []),
+        make_test_task("TASK-003", "beta", "high", []),
+        make_test_task("TASK-004", "beta", "high", []),
+        // Normal tasks ignored while high tasks exist
+        make_test_task("TASK-005", "gamma", "normal", []),
+        make_test_task("TASK-006", "gamma", "normal", []),
+        make_test_task("TASK-007", "gamma", "normal", []),
+    ]
+
+    let pick1 = compute_supervisor_pick(items, [], lanes, 8)
+    assert pick1 is .Some(_)
+    if pick1 is .Some(p) {
+        assert p.priority == "high"
+        assert p.lane == "beta"
+        assert p.eligible_ids.len() == 2
+        assert p.eligible_ids[0] == "TASK-003"
+        assert p.eligible_ids[1] == "TASK-004"
+    }
+
+    // With max_claim=1, eligible_ids is capped
+    let pick_capped = compute_supervisor_pick(items, [], lanes, 1)
+    if pick_capped is .Some(p) {
+        assert p.eligible_ids.len() == 1
+    }
+
+    // When TASK-099 is in done/, critical TASK-001 wins immediately
+    let pick2 = compute_supervisor_pick(items, ["TASK-099"], lanes, 8)
+    assert pick2 is .Some(_)
+    if pick2 is .Some(p) {
+        assert p.priority == "critical"
+        assert p.lane == "alpha"
+        assert p.eligible_ids.len() == 1
+        assert p.eligible_ids[0] == "TASK-001"
+    }
+
+    // Tie-break by lanes.md order when counts and priority match
+    let tie_items: Vec<BoardItem> = [
+        make_test_task("TASK-010", "gamma", "normal", []),
+        make_test_task("TASK-011", "beta", "normal", []),
+    ]
+    let pick_tie = compute_supervisor_pick(tie_items, [], lanes, 8)
+    if pick_tie is .Some(p) {
+        assert p.lane == "beta"
+    }
+}
+
+test "config and model helpers parse TOML, slugs, and IDs" {
+    let toml = format_config_toml("my-board", "my-board/lanes.md", "my-board/state.md", 4)
+    let cfg = parse_config_toml("/proj", toml)
+    assert cfg.board_dir == "/proj/my-board"
+    assert cfg.lanes_file == "/proj/my-board/lanes.md"
+    assert cfg.state_file == "/proj/my-board/state.md"
+    assert cfg.max_claim == 4
+
+    assert slugify("Fix: Empty Config! (v2)") == "fix-empty-config-v2"
+    assert slugify("   ") == "item"
+    assert is_valid_lane_slug("portal-shell-2")
+    assert !is_valid_lane_slug("-bad")
+    assert !is_valid_lane_slug("BadSlug")
+
+    assert format_id("TASK", 1) == "TASK-001"
+    assert format_id("PROP", 42) == "PROP-042"
+    assert format_id("TASK", 1024) == "TASK-1024"
+    assert parse_id_number("TASK-042-short-slug.md", "TASK") == .Some(42)
+    assert parse_id_number("PROP-007", "PROP") == .Some(7)
+    assert parse_id_number("TASK-042", "PROP") == .None
+    assert id_from_filename("TASK-042-bug-crash.md") == "TASK-042"
+}
+
+test "all 6 roles render with board paths, frontmatter, cursor rule, and pipeline doc" {
+    let names = role_names()
+    assert names.len() == 6
+    for role in names {
+        let skill = render_skill_md(role, ".board", ".board/lanes.md", ".board/state.md")
+        assert skill is .Some(_)
+        if skill is .Some(s) {
+            assert s.starts_with("---\nname: $role\n")
+            assert s.contains(".board")
+        }
+    }
+    let cursor = render_cursor_rule(".board", ".board/lanes.md", ".board/state.md")
+    assert cursor.contains("gluebot")
+    assert cursor.contains(".board/lanes.md")
+    let pipe = render_pipeline_doc(".board", ".board/lanes.md", ".board/state.md")
+    assert pipe.contains("proposals/")
+    assert pipe.contains("in-progress/")
+}
+
+test "pure mcp session lists all 10 tools, 6 prompts, and 4 resources" {
+    let session = build_mcp_session()?
+    let init_msg = """
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}
+"""
+    let _ = session.feed(std.bytes.of_str(init_msg.trim()))
+    let init_out = drain_outbound(mut session)
+    assert init_out.contains("gluebot")
+
+    let _ = session.feed(std.bytes.of_str("""
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+""".trim()))
+    let tools_out = drain_outbound(mut session)
+    assert tools_out.contains("board_status")
+    assert tools_out.contains("list_items")
+    assert tools_out.contains("get_item")
+    assert tools_out.contains("create_proposal")
+    assert tools_out.contains("promote_proposal")
+    assert tools_out.contains("reject_proposal")
+    assert tools_out.contains("claim_task")
+    assert tools_out.contains("complete_task")
+    assert tools_out.contains("return_task")
+    assert tools_out.contains("lint_board")
+
+    let _ = session.feed(std.bytes.of_str("""
+{"jsonrpc":"2.0","id":3,"method":"prompts/list"}
+""".trim()))
+    let prompts_out = drain_outbound(mut session)
+    for role in role_names() {
+        assert prompts_out.contains("\"$role\"")
+    }
+
+    let _ = session.feed(std.bytes.of_str("""
+{"jsonrpc":"2.0","id":4,"method":"resources/list"}
+""".trim()))
+    let res_out = drain_outbound(mut session)
+    assert res_out.contains("gluebot://status")
+    assert res_out.contains("gluebot://lanes")
+    assert res_out.contains("gluebot://state")
+    assert res_out.contains("gluebot://pipeline")
+}

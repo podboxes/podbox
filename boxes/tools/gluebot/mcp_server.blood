@@ -1,0 +1,526 @@
+// Stdio MCP server exposing gluebot's 10 atomic board tools, 6 workflow prompts,
+// and 4 live board resources using Blood's official `mcp` and `mcp.stdio` packages.
+namespace gluebot
+
+fn schema_obj(raw: str) -> mcp.Schema fails { mcp.Error } {
+    mcp.Schema.parse(raw)?
+}
+
+pub fn build_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new(
+            "board_status",
+            "Return live board counts, lanes, and supervisor next_pick (highest-priority eligible lane).",
+            schema_obj("""
+{"type":"object","properties":{},"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "list_items",
+            "List proposals and tasks with optional filters (section, lane, priority, category, eligible_only, search).",
+            schema_obj("""
+{"type":"object","properties":{"section":{"type":"string"},"lane":{"type":"string"},"priority":{"type":"string"},"category":{"type":"string"},"eligible_only":{"type":"boolean"},"search":{"type":"string"}},"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "get_item",
+            "Read full frontmatter summary and raw markdown body for one PROP-* or TASK-* id.",
+            schema_obj("""
+{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "create_proposal",
+            "Create a new PROP-NNN proposal in proposals/ with status: proposed.",
+            schema_obj("""
+{"type":"object","properties":{"title":{"type":"string"},"category":{"type":"string","enum":["enhancement","defect"]},"priority":{"type":"string","enum":["critical","high","normal","low"]},"suggested_lane":{"type":"string"},"submitted_by":{"type":"string"},"evidence":{"type":"string"},"proposal":{"type":"string"},"suggested_scope":{"type":"array","items":{"type":"string"}},"files":{"type":"array","items":{"type":"string"}}},"required":["title"],"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "promote_proposal",
+            "Promote an open PROP-NNN into backlog/TASK-NNN and archive the proposal to proposals/promoted/.",
+            schema_obj("""
+{"type":"object","properties":{"proposal_id":{"type":"string"},"lane":{"type":"string"},"priority":{"type":"string","enum":["critical","high","normal","low"]},"blocked_by":{"type":"array","items":{"type":"string"}},"dod":{"type":"array","items":{"type":"string"}},"title":{"type":"string"},"add_lane":{"type":"boolean"}},"required":["proposal_id","lane"],"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "reject_proposal",
+            "Reject an open PROP-NNN with a reason and move it to proposals/rejected/.",
+            schema_obj("""
+{"type":"object","properties":{"proposal_id":{"type":"string"},"reason":{"type":"string"}},"required":["proposal_id"],"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "claim_task",
+            "Atomically claim an unblocked backlog task into in-progress/.",
+            schema_obj("""
+{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "complete_task",
+            "Complete an in-progress task into done/ (requires checked DoD unless force=true) and clear downstream blocked_by.",
+            schema_obj("""
+{"type":"object","properties":{"task_id":{"type":"string"},"handoff_notes":{"type":"string"},"force":{"type":"boolean"}},"required":["task_id"],"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "return_task",
+            "Return an in-progress task back to backlog/ with a blocker note.",
+            schema_obj("""
+{"type":"object","properties":{"task_id":{"type":"string"},"blocker_note":{"type":"string"}},"required":["task_id"],"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "lint_board",
+            "Lint board frontmatter, statuses, duplicate IDs, stale open proposals, priorities, and lanes.",
+            schema_obj("""
+{"type":"object","properties":{"fix":{"type":"boolean"}},"additionalProperties":false}
+""")?,
+        ),
+    ]
+
+    let prompts: Vec<mcp.Prompt> = [
+        mcp.Prompt {
+            name: "scout",
+            description: .Some("Read-only scan for enhancements or defects; files evidence-backed PROP-* proposals."),
+            arguments: [
+                mcp.Prompt.Argument { name: "focus", description: .Some("Optional area or seam to focus on."), required: .Some(false) },
+                mcp.Prompt.Argument { name: "mode", description: .Some("enhancement (default) or defect."), required: .Some(false) },
+            ],
+        },
+        mcp.Prompt {
+            name: "pm",
+            description: .Some("Triages open proposals into prioritized backlog tasks, rejections, or deferrals."),
+            arguments: [
+                mcp.Prompt.Argument { name: "focus", description: .Some("Optional triage focus."), required: .Some(false) },
+            ],
+        },
+        mcp.Prompt {
+            name: "supervisor",
+            description: .Some("Picks highest-priority eligible lane, claims up to 8 tasks, spawns parallel build workers, and reconciles."),
+            arguments: [
+                mcp.Prompt.Argument { name: "focus", description: .Some("Optional lane/priority note."), required: .Some(false) },
+            ],
+        },
+        mcp.Prompt {
+            name: "build",
+            description: .Some("Executes one locked task (or attached bug) strictly to its Definition of Done."),
+            arguments: [
+                mcp.Prompt.Argument { name: "task_id", description: .Some("TASK-NNN id to execute."), required: .Some(false) },
+            ],
+        },
+        mcp.Prompt {
+            name: "review",
+            description: .Some("Adversarial verification of a diff or completed batch; passes or files defect proposals."),
+            arguments: [
+                mcp.Prompt.Argument { name: "scope", description: .Some("Files, diff, or task IDs to review."), required: .Some(false) },
+            ],
+        },
+        mcp.Prompt {
+            name: "architect",
+            description: .Some("Runs one bounded R&D cycle: scout -> pm -> supervisor -> review."),
+            arguments: [
+                mcp.Prompt.Argument { name: "focus", description: .Some("Optional architectural focus."), required: .Some(false) },
+            ],
+        },
+    ]
+
+    let resources: Vec<mcp.Resource> = [
+        mcp.Resource {
+            uri: "gluebot://status",
+            name: "Board Status",
+            description: .Some("Live JSON snapshot of counts, lanes, and supervisor next_pick."),
+            mime_type: .Some("application/json"),
+        },
+        mcp.Resource {
+            uri: "gluebot://lanes",
+            name: "Lanes",
+            description: .Some("Ordered lane slugs from lanes.md."),
+            mime_type: .Some("text/markdown"),
+        },
+        mcp.Resource {
+            uri: "gluebot://state",
+            name: "Board State",
+            description: .Some("Recent baton passes from state.md."),
+            mime_type: .Some("text/markdown"),
+        },
+        mcp.Resource {
+            uri: "gluebot://pipeline",
+            name: "Pipeline Reference",
+            description: .Some("Folder-as-permission model and role matrix."),
+            mime_type: .Some("text/markdown"),
+        },
+    ]
+
+    mcp.Catalog.new(mcp.Catalog.Spec {
+        tools: tools,
+        resources: .Static(resources),
+        prompts: .Static(prompts),
+    })?
+}
+
+pub fn build_mcp_session() -> mcp.Session fails { mcp.Error } {
+    let cfg = mcp.Session.Config {
+        server: mcp.Implementation { name: "gluebot", version: gluebot_version() },
+        instructions: .Some("gluebot manages a flat-file markdown board where folder location is the permission model: proposals/ -> backlog/ -> in-progress/ -> done/. Use MCP prompts for roles (scout, pm, supervisor, build, review, architect) and MCP tools for atomic board operations."),
+    }
+    mcp.Session.new(move cfg, build_mcp_catalog()?)?
+}
+
+pub fn run_mcp_stdio(repo_root: str, today: str) needs { std.sys.Fs, std.sys.Stdio } fails { mcp.Error, mcp.stdio.Error } {
+    let session = build_mcp_session()?
+    let runner = mcp.stdio.Runner.new()
+    let cfg = load_config(repo_root)
+
+    loop () {
+        let ev_opt = runner.next(mut session)?
+        if ev_opt is .Some(ev) {
+            handle_mcp_event(mut session, cfg, today, ev)
+            continue()
+        }
+        break
+    }
+}
+
+pub fn handle_mcp_event(
+    mut session: mcp.Session,
+    cfg: Config,
+    today: str,
+    ev: mcp.Event,
+) needs { std.sys.Fs } {
+    match (ev) {
+        .CallTool(call) => {
+            let result = dispatch_tool(cfg, today, call.name, call.arguments_raw)
+            let _ = session.reply_tool(call.id, move result)
+        },
+        .GetPrompt(req) => {
+            let focus = prompt_arg(req.arguments, "focus")
+            let mode = prompt_arg(req.arguments, "mode")
+            let task_id = prompt_arg(req.arguments, "task_id")
+            let scope = prompt_arg(req.arguments, "scope")
+            if render_role(req.name, cfg.board_dir, cfg.lanes_file, cfg.state_file, focus, mode, task_id, scope) is .Some(text) {
+                let res = mcp.Prompt.Result {
+                    description: role_description(req.name),
+                    messages: [
+                        mcp.Prompt.Message {
+                            role: .User,
+                            content: .Text(text),
+                        },
+                    ],
+                }
+                let _ = session.reply_prompt(req.id, move res)
+            } else {
+                let err = jsonrpc.RpcError { code: jsonrpc.ERR_INVALID_PARAMS, message: "Unknown prompt: ${req.name}" }
+                let _ = session.reply_error(req.id, move err)
+            }
+        },
+        .ReadResource(req) => {
+            let contents = dispatch_resource(cfg, req.uri)
+            if contents is .Some(c) {
+                let _ = session.reply_resource_contents(req.id, [c]) catch { mcp.Error { .. } => mcp.ReplyStatus.Queued }
+            } else {
+                let err = mcp.resource_not_found(req.uri)
+                let _ = session.reply_error(req.id, move err)
+            }
+        },
+        _ => (),
+    }
+}
+
+fn prompt_arg(args: [(str, str)], key: str) -> str {
+    let val = ""
+    for pair in args {
+        if pair.0 == key {
+            val = pair.1.clone()
+        }
+    }
+    val
+}
+
+fn dispatch_resource(cfg: Config, uri: str) -> Option<mcp.Resource.Contents> needs { std.sys.Fs } {
+    match (uri) {
+        "gluebot://status" => {
+            let snap = scan_board(cfg)
+            let json = std.json.encode<BoardSnapshot>(snap)
+            .Some(.Text { uri: uri.clone(), mime_type: .Some("application/json"), text: json })
+        },
+        "gluebot://lanes" => {
+            let text = std.sys.Fs.read_text(cfg.lanes_file) catch { std.sys.IoError { .. } | std.Malformed { .. } => "# Lanes\n\n(no lanes.md yet)\n" }
+            .Some(.Text { uri: uri.clone(), mime_type: .Some("text/markdown"), text: text })
+        },
+        "gluebot://state" => {
+            let text = std.sys.Fs.read_text(cfg.state_file) catch { std.sys.IoError { .. } | std.Malformed { .. } => render_state_template() }
+            .Some(.Text { uri: uri.clone(), mime_type: .Some("text/markdown"), text: text })
+        },
+        "gluebot://pipeline" => {
+            let text = render_pipeline_doc(cfg.board_dir, cfg.lanes_file, cfg.state_file)
+            .Some(.Text { uri: uri.clone(), mime_type: .Some("text/markdown"), text: text })
+        },
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+struct ListItemsArgs {
+    section: Option<str> = .None
+    lane: Option<str> = .None
+    priority: Option<str> = .None
+    category: Option<str> = .None
+    eligible_only: Option<bool> = .None
+    search: Option<str> = .None
+}
+
+@derive(std.Json)
+struct GetItemArgs {
+    id: str
+}
+
+@derive(std.Json)
+struct CreateProposalArgs {
+    title: str
+    category: Option<str> = .None
+    priority: Option<str> = .None
+    suggested_lane: Option<str> = .None
+    submitted_by: Option<str> = .None
+    evidence: Option<str> = .None
+    proposal: Option<str> = .None
+    suggested_scope: Option<Vec<str>> = .None
+    files: Option<Vec<str>> = .None
+}
+
+@derive(std.Json)
+struct PromoteProposalArgs {
+    proposal_id: str
+    lane: str
+    priority: Option<str> = .None
+    blocked_by: Option<Vec<str>> = .None
+    dod: Option<Vec<str>> = .None
+    title: Option<str> = .None
+    add_lane: Option<bool> = .None
+}
+
+@derive(std.Json)
+struct RejectProposalArgs {
+    proposal_id: str
+    reason: Option<str> = .None
+}
+
+@derive(std.Json)
+struct ClaimTaskArgs {
+    task_id: str
+}
+
+@derive(std.Json)
+struct CompleteTaskArgs {
+    task_id: str
+    handoff_notes: Option<str> = .None
+    force: Option<bool> = .None
+}
+
+@derive(std.Json)
+struct ReturnTaskArgs {
+    task_id: str
+    blocker_note: Option<str> = .None
+}
+
+@derive(Copy, std.Json)
+struct LintBoardArgs {
+    fix: Option<bool> = .None
+}
+
+@derive(std.Json)
+struct ItemDetailPayload {
+    item: BoardItem
+    raw: str
+}
+
+@derive(std.Json)
+struct MovePayload {
+    id: str
+    path: str
+}
+
+@derive(std.Json)
+struct LintPayload {
+    issues: Vec<LintIssue>
+    count: u64
+}
+
+fn dispatch_tool(cfg: Config, today: str, name: str, args_raw: str) -> mcp.Tool.Result needs { std.sys.Fs } {
+    match (name) {
+        "board_status" => {
+            let snap = scan_board(cfg)
+            let json = std.json.encode<BoardSnapshot>(snap)
+            mcp.Tool.Result.text(json)
+        },
+        "list_items" => {
+            let args = std.json.decode<ListItemsArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for list_items")
+            }
+            let filtered = filter_board_items(
+                cfg,
+                args.section ?? "",
+                args.lane ?? "",
+                args.priority ?? "",
+                args.category ?? "",
+                args.eligible_only ?? false,
+                args.search ?? "",
+            )
+            let json = std.json.encode<Vec<BoardItem>>(filtered)
+            mcp.Tool.Result.text(json)
+        },
+        "get_item" => {
+            let args = std.json.decode<GetItemArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for get_item")
+            }
+            if get_item_detail(cfg, args.id) is .Some(pair) {
+                let payload = ItemDetailPayload { item: pair.0, raw: pair.1 }
+                mcp.Tool.Result.text(std.json.encode<ItemDetailPayload>(payload))
+            } else {
+                mcp.Tool.Result.error("Item not found: ${args.id}")
+            }
+        },
+        "create_proposal" => {
+            let args = std.json.decode<CreateProposalArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for create_proposal")
+            }
+            let scope = args.suggested_scope ?? []
+            let files = args.files ?? []
+            let created = create_proposal(
+                cfg,
+                args.title,
+                args.category ?? "enhancement",
+                args.priority ?? "normal",
+                args.suggested_lane ?? "",
+                args.submitted_by ?? "scout",
+                args.evidence ?? "",
+                args.proposal ?? "",
+                scope,
+                files,
+                today,
+            ) catch {
+                BoardError { message } => return mcp.Tool.Result.error(message),
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error creating proposal."),
+            }
+            mcp.Tool.Result.text(std.json.encode<BoardItem>(created))
+        },
+        "promote_proposal" => {
+            let args = std.json.decode<PromoteProposalArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for promote_proposal")
+            }
+            let deps = args.blocked_by ?? []
+            let dod = args.dod ?? []
+            let res = promote_proposal(
+                cfg,
+                args.proposal_id,
+                args.lane,
+                args.priority ?? "",
+                deps,
+                dod,
+                args.title ?? "",
+                args.add_lane ?? false,
+                today,
+            ) catch {
+                BoardError { message } => return mcp.Tool.Result.error(message),
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error promoting proposal."),
+            }
+            mcp.Tool.Result.text(std.json.encode<PromoteResult>(res))
+        },
+        "reject_proposal" => {
+            let args = std.json.decode<RejectProposalArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for reject_proposal")
+            }
+            let dest = reject_proposal(cfg, args.proposal_id, args.reason ?? "", today) catch {
+                BoardError { message } => return mcp.Tool.Result.error(message),
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error rejecting proposal."),
+            }
+            mcp.Tool.Result.text(std.json.encode<MovePayload>(MovePayload { id: args.proposal_id, path: dest }))
+        },
+        "claim_task" => {
+            let args = std.json.decode<ClaimTaskArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for claim_task")
+            }
+            let dest = claim_task(cfg, args.task_id, today) catch {
+                BoardError { message } => return mcp.Tool.Result.error(message),
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error claiming task."),
+            }
+            mcp.Tool.Result.text(std.json.encode<MovePayload>(MovePayload { id: args.task_id, path: dest }))
+        },
+        "complete_task" => {
+            let args = std.json.decode<CompleteTaskArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for complete_task")
+            }
+            let res = complete_task(cfg, args.task_id, args.handoff_notes ?? "", args.force ?? false, today) catch {
+                BoardError { message } => return mcp.Tool.Result.error(message),
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error completing task."),
+            }
+            mcp.Tool.Result.text(std.json.encode<CompleteResult>(res))
+        },
+        "return_task" => {
+            let args = std.json.decode<ReturnTaskArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for return_task")
+            }
+            let dest = return_task(cfg, args.task_id, args.blocker_note ?? "", today) catch {
+                BoardError { message } => return mcp.Tool.Result.error(message),
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error returning task."),
+            }
+            mcp.Tool.Result.text(std.json.encode<MovePayload>(MovePayload { id: args.task_id, path: dest }))
+        },
+        "lint_board" => {
+            let args = std.json.decode<LintBoardArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for lint_board")
+            }
+            let issues = lint_board(cfg, args.fix ?? false)
+            let count = issues.len()
+            mcp.Tool.Result.text(std.json.encode<LintPayload>(LintPayload { issues: issues, count: count }))
+        },
+        _ => mcp.Tool.Result.error("Unknown tool: $name"),
+    }
+}
+
+pub fn filter_board_items(
+    cfg: Config,
+    section: str,
+    lane: str,
+    priority: str,
+    category: str,
+    eligible_only: bool,
+    search: str,
+) -> Vec<BoardItem> needs { std.sys.Fs } {
+    let snap = scan_board(cfg)
+    let done_ids: Vec<str> = []
+    for item in snap.items {
+        if item.section == "done" || item.section == "archive" {
+            done_ids.push(item.id.clone())
+        }
+    }
+    let q = std.text.ascii_lower_str(search.trim())
+    let out: Vec<BoardItem> = []
+    for item in snap.items {
+        if !section.is_empty() && item.section != section {
+            continue
+        }
+        if !lane.is_empty() && item.lane != lane && item.suggested_lane != lane {
+            continue
+        }
+        if !priority.is_empty() && item.priority != priority {
+            continue
+        }
+        if !category.is_empty() && item.category != category {
+            continue
+        }
+        if eligible_only && !item.is_eligible(done_ids, snap.lanes) {
+            continue
+        }
+        if !q.is_empty() {
+            let id_l = std.text.ascii_lower_str(item.id)
+            let title_l = std.text.ascii_lower_str(item.title)
+            if !id_l.contains(q) && !title_l.contains(q) {
+                continue
+            }
+        }
+        out.push(item.clone())
+    }
+    out
+}

@@ -1,0 +1,239 @@
+// Core data model for gluebot.
+// Schema matches @posey.ai/planner frontmatter so existing markdown boards work out of the box.
+namespace gluebot
+
+@derive(Copy)
+pub enum Priority {
+    Critical,
+    High,
+    Normal,
+    Low,
+}
+
+impl Eq for Priority {
+    pub fn eq(a: Priority, b: Priority) -> bool {
+        priority_rank(a) == priority_rank(b)
+    }
+}
+
+pub fn priority_rank(p: Priority) -> u64 {
+    match (p) {
+        .Critical => 0,
+        .High => 1,
+        .Normal => 2,
+        .Low => 3,
+    }
+}
+
+pub fn priority_str(p: Priority) -> str {
+    match (p) {
+        .Critical => "critical",
+        .High => "high",
+        .Normal => "normal",
+        .Low => "low",
+    }
+}
+
+pub fn parse_priority(s: str) -> Option<Priority> {
+    let lower = std.text.ascii_lower_str(s.trim())
+    match (lower) {
+        "critical" => .Some(.Critical),
+        "high" => .Some(.High),
+        "normal" => .Some(.Normal),
+        "low" => .Some(.Low),
+        _ => .None,
+    }
+}
+
+@derive(std.Json, Eq)
+pub struct BoardItem {
+    pub id: str
+    pub title: str
+    pub filename: str
+    pub rel_path: str
+    pub kind: str
+    pub section: str
+    pub status: str
+    pub priority: str
+    pub lane: str
+    pub suggested_lane: str
+    pub category: str
+    pub task_kind: str
+    pub blocked_by: Vec<str>
+    pub needs_approval: bool
+    pub promoted_from: str
+    pub promoted_to: str
+    pub submitted_by: str
+    pub related_tasks: Vec<str>
+    pub layers_touched: Vec<str>
+    pub updated: str
+    pub dod_total: u64
+    pub dod_checked: u64
+    pub dod_unchecked: Vec<str>
+}
+
+pub fn BoardItem.is_eligible(item: BoardItem, done_ids: Vec<str>, lanes: Vec<str>) -> bool {
+    if item.section != "backlog" {
+        return false
+    }
+    if item.lane.is_empty() {
+        return false
+    }
+    if !lanes.is_empty() && !vec_contains_str(lanes, item.lane) {
+        return false
+    }
+    for dep in item.blocked_by {
+        if !vec_contains_str(done_ids, dep) {
+            return false
+        }
+    }
+    true
+}
+
+@derive(std.Json, Eq)
+pub struct BoardCounts {
+    pub proposals: u64
+    pub promoted: u64
+    pub rejected: u64
+    pub backlog: u64
+    pub in_progress: u64
+    pub done: u64
+    pub archive: u64
+    pub blocked: u64
+    pub eligible: u64
+}
+
+@derive(std.Json, Eq)
+pub struct SupervisorPick {
+    pub priority: str
+    pub lane: str
+    pub eligible_ids: Vec<str>
+}
+
+@derive(std.Json, Eq)
+pub struct BoardSnapshot {
+    pub repo_root: str
+    pub board_dir: str
+    pub lanes_file: str
+    pub state_file: str
+    pub lanes: Vec<str>
+    pub counts: BoardCounts
+    pub next_pick: Option<SupervisorPick>
+    pub items: Vec<BoardItem>
+}
+
+@derive(std.Json, Eq)
+pub struct LintIssue {
+    pub file: str
+    pub line: u64
+    pub rule: str
+    pub message: str
+    pub fixed: bool
+}
+
+@derive(std.Json, Eq)
+pub struct PromoteResult {
+    pub proposal_id: str
+    pub task_id: str
+    pub task_path: str
+    pub proposal_archive_path: str
+    pub lane: str
+    pub priority: str
+    pub task_kind: str
+}
+
+@derive(std.Json, Eq)
+pub struct CompleteResult {
+    pub task_id: str
+    pub done_path: str
+    pub unblocked_ids: Vec<str>
+}
+
+pub struct BoardError {
+    pub message: str
+}
+
+pub fn vec_contains_str(xs: [str], needle: str) -> bool {
+    for x in xs {
+        if x == needle {
+            return true
+        }
+    }
+    false
+}
+
+pub fn slugify(input: str) -> str {
+    let lower = std.text.ascii_lower_str(input.trim())
+    let buf = std.bytes.Bytes.new()
+    let prev_dash = false
+    for c in lower.chars() {
+        let u: u32 = c
+        let is_alpha = u >= 97 && u <= 122
+        let is_digit = u >= 48 && u <= 57
+        if is_alpha || is_digit {
+            buf.push_byte(u.to_u8())
+            prev_dash = false
+        } else if !prev_dash && !buf.is_empty() {
+            buf.push_byte(45)
+            prev_dash = true
+        }
+    }
+    let out = buf.to_str() catch { std.Malformed { .. } => "item" }
+    let trimmed = trim_suffix(out, "-")
+    if trimmed.is_empty() { "item" } else { trimmed }
+}
+
+pub fn trim_suffix(s: str, suffix: str) -> str {
+    let cur = s.clone()
+    while !suffix.is_empty() && cur.ends_with(suffix) {
+        cur = cur[0..(cur.len() - suffix.len())].clone()
+    }
+    cur.clone()
+}
+
+pub fn is_valid_lane_slug(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for c in s.chars() {
+        let u: u32 = c
+        let ok = (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 45
+        if !ok {
+            return false
+        }
+    }
+    !s.starts_with("-") && !s.ends_with("-")
+}
+
+pub fn format_id(prefix: str, num: u64) -> str {
+    if num < 10 {
+        "$prefix-00$num"
+    } else if num < 100 {
+        "$prefix-0$num"
+    } else {
+        "$prefix-$num"
+    }
+}
+
+pub fn parse_id_number(id: str, prefix: str) -> Option<u64> {
+    let want = "$prefix-"
+    if !id.starts_with(want) {
+        return .None
+    }
+    let rest = id[want.len()..id.len()]
+    let buf = std.bytes.Bytes.new()
+    for c in rest.chars() {
+        let u: u32 = c
+        if u >= 48 && u <= 57 {
+            buf.push_byte(u.to_u8())
+        } else {
+            break
+        }
+    }
+    if buf.is_empty() {
+        return .None
+    }
+    let digits = buf.to_str() catch { std.Malformed { .. } => return .None }
+    let n = std.num.parse_u64(digits) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    .Some(n)
+}

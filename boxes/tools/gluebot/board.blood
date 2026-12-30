@@ -1,0 +1,1097 @@
+// Core flat-file board engine.
+// All filesystem calls flow through `std.sys.Fs` so tests run hermetically under `std.sys.MemFs`.
+namespace gluebot
+
+pub fn task_frontmatter_keys() -> Vec<str> {
+    [
+        "id",
+        "title",
+        "status",
+        "priority",
+        "lane",
+        "kind",
+        "category",
+        "blocked_by",
+        "needs_approval",
+        "promoted_from",
+        "layers_touched",
+        "updated",
+    ]
+}
+
+pub fn proposal_frontmatter_keys() -> Vec<str> {
+    [
+        "id",
+        "title",
+        "status",
+        "priority",
+        "category",
+        "suggested_lane",
+        "related_tasks",
+        "promoted_to",
+        "submitted_by",
+        "updated",
+    ]
+}
+
+pub fn section_dir(board_dir: str, section: str) -> str {
+    match (section) {
+        "proposals" => std.path.join(board_dir, "proposals"),
+        "promoted" => std.path.join(board_dir, "proposals/promoted"),
+        "rejected" => std.path.join(board_dir, "proposals/rejected"),
+        "backlog" => std.path.join(board_dir, "backlog"),
+        "in-progress" => std.path.join(board_dir, "in-progress"),
+        "done" => std.path.join(board_dir, "done"),
+        "archive" => std.path.join(board_dir, "archive"),
+        _ => std.path.join(board_dir, section),
+    }
+}
+
+pub fn all_sections() -> Vec<str> {
+    ["proposals", "promoted", "rejected", "backlog", "in-progress", "done", "archive"]
+}
+
+pub fn is_board_doc_name(name: str) -> bool {
+    name.ends_with(".md") && !name.starts_with("_") && name != "README.md"
+}
+
+pub fn expected_status_for_section(section: str) -> str {
+    match (section) {
+        "proposals" => "proposed",
+        "promoted" => "promoted",
+        "rejected" => "rejected",
+        "backlog" => "backlog",
+        "in-progress" => "in-progress",
+        "done" => "done",
+        "archive" => "archived",
+        _ => section.clone(),
+    }
+}
+
+pub fn init_board(
+    repo_root: str,
+    board_dir_rel: str,
+    lanes_input: [str],
+    agents_mode: str,
+) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let created: Vec<str> = []
+    let board_dir = if board_dir_rel.starts_with("/") {
+        board_dir_rel.clone()
+    } else {
+        std.path.join(repo_root, board_dir_rel)
+    }
+
+    for sec in all_sections() {
+        let dir = section_dir(board_dir, sec)
+        std.sys.Fs.make_dir_all(dir)?
+    }
+
+    let lanes: Vec<str> = []
+    for l in lanes_input {
+        let slug = slugify(l)
+        if !slug.is_empty() && !vec_contains_str(lanes, slug) {
+            lanes.push(slug)
+        }
+    }
+    if lanes.is_empty() {
+        lanes.push("core")
+        lanes.push("ui")
+        lanes.push("infra")
+        lanes.push("hygiene")
+    }
+
+    let lanes_path = std.path.join(board_dir, "lanes.md")
+    if !std.sys.Fs.exists(lanes_path)? {
+        write_text_file(lanes_path, render_lanes_template(lanes))?
+        created.push(lanes_path)
+    }
+
+    let state_path = std.path.join(board_dir, "state.md")
+    if !std.sys.Fs.exists(state_path)? {
+        write_text_file(state_path, render_state_template())?
+        created.push(state_path)
+    }
+
+    let task_tpl = std.path.join(board_dir, "_TEMPLATE.md")
+    if !std.sys.Fs.exists(task_tpl)? {
+        write_text_file(task_tpl, render_task_template(lanes[0]))?
+        created.push(task_tpl)
+    }
+
+    let prop_tpl = std.path.join(board_dir, "proposals/_TEMPLATE.md")
+    if !std.sys.Fs.exists(prop_tpl)? {
+        write_text_file(prop_tpl, render_proposal_template())?
+        created.push(prop_tpl)
+    }
+
+    let cfg_path = std.path.join(repo_root, ".gluebot.toml")
+    if !std.sys.Fs.exists(cfg_path)? {
+        let lanes_rel = std.path.join(board_dir_rel, "lanes.md")
+        let state_rel = std.path.join(board_dir_rel, "state.md")
+        write_text_file(cfg_path, format_config_toml(board_dir_rel, lanes_rel, state_rel, 8))?
+        created.push(cfg_path)
+    }
+
+    let mode = std.text.ascii_lower_str(agents_mode.trim())
+    let write_skills = mode == "all" || mode == "skills"
+    let write_claude = mode == "all" || mode == "claude"
+    let write_cursor = mode == "all" || mode == "cursor"
+    let lanes_rel_doc = std.path.join(board_dir_rel, "lanes.md")
+    let state_rel_doc = std.path.join(board_dir_rel, "state.md")
+
+    if write_skills {
+        for role in role_names() {
+            let dir = std.path.join(repo_root, ".agents/skills/$role")
+            std.sys.Fs.make_dir_all(dir)?
+            let path = std.path.join(dir, "SKILL.md")
+            if render_skill_md(role, board_dir_rel, lanes_rel_doc, state_rel_doc) is .Some(content) {
+                write_text_file(path, content)?
+                created.push(path)
+            }
+        }
+    }
+
+    if write_claude {
+        for role in role_names() {
+            let dir = std.path.join(repo_root, ".claude/skills/$role")
+            std.sys.Fs.make_dir_all(dir)?
+            let path = std.path.join(dir, "SKILL.md")
+            if render_skill_md(role, board_dir_rel, lanes_rel_doc, state_rel_doc) is .Some(content) {
+                write_text_file(path, content)?
+                created.push(path)
+            }
+        }
+    }
+
+    if write_cursor {
+        let dir = std.path.join(repo_root, ".cursor/rules")
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "gluebot.mdc")
+        write_text_file(path, render_cursor_rule(board_dir_rel, lanes_rel_doc, state_rel_doc))?
+        created.push(path)
+    }
+
+    created
+}
+
+pub fn read_lanes(cfg: Config) -> Vec<str> needs { std.sys.Fs } {
+    let lanes: Vec<str> = []
+    let exists = std.sys.Fs.exists(cfg.lanes_file) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return lanes
+    }
+    let text = std.sys.Fs.read_text(cfg.lanes_file) catch { std.sys.IoError { .. } | std.Malformed { .. } => return lanes }
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.starts_with("- ") {
+            let slug = line[2..line.len()].trim()
+            if is_valid_lane_slug(slug) && !vec_contains_str(lanes, slug) {
+                lanes.push(slug.clone())
+            }
+        }
+    }
+    lanes
+}
+
+pub fn ensure_lane(cfg: Config, slug: str) needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    let clean = slugify(slug)
+    if !is_valid_lane_slug(clean) {
+        fail BoardError { message: "Invalid lane slug: '$slug'" }
+    }
+    let lanes = read_lanes(cfg)
+    if vec_contains_str(lanes, clean) {
+        return ()
+    }
+    let exists = std.sys.Fs.exists(cfg.lanes_file)?
+    let existing = if exists {
+        std.sys.Fs.read_text(cfg.lanes_file) catch {
+            std.Malformed { .. } => fail BoardError { message: "lanes.md contains invalid UTF-8." },
+            std.sys.IoError { .. } => fail BoardError { message: "Failed to read lanes.md." },
+        }
+    } else {
+        render_lanes_template([])
+    }
+    let trimmed = trim_suffix(existing, "\n")
+    write_text_file(cfg.lanes_file, "$trimmed\n- $clean\n")?
+}
+
+fn list_section_files(cfg: Config, section: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let dir = section_dir(cfg.board_dir, section)
+    let exists = std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return out
+    }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+    for entry in entries {
+        if is_board_doc_name(entry.name) {
+            out.push(entry.name.clone())
+        }
+    }
+    out
+}
+
+pub fn scan_board(cfg: Config) -> BoardSnapshot needs { std.sys.Fs } {
+    let lanes = read_lanes(cfg)
+    let items: Vec<BoardItem> = []
+    let done_ids: Vec<str> = []
+
+    let c_proposals: u64 = 0
+    let c_promoted: u64 = 0
+    let c_rejected: u64 = 0
+    let c_backlog: u64 = 0
+    let c_in_progress: u64 = 0
+    let c_done: u64 = 0
+    let c_archive: u64 = 0
+
+    for section in all_sections() {
+        let dir = section_dir(cfg.board_dir, section)
+        let files = list_section_files(cfg, section)
+        for fname in files {
+            let full_path = std.path.join(dir, fname)
+            let raw = std.sys.Fs.read_text(full_path) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+            let doc = parse_doc(raw)
+            let dod = parse_dod(doc.body)
+            let is_prop = section == "proposals" || section == "promoted" || section == "rejected"
+            let raw_id = doc_get(doc, "id")
+            let item_id = if raw_id.is_empty() { id_from_filename(fname) } else { raw_id }
+            let raw_prio = doc_get(doc, "priority")
+            let prio = if parse_priority(raw_prio) is .Some(p) { priority_str(p) } else { "normal" }
+            let rel_path = std.path.relative(cfg.repo_root, full_path)
+            let status_val = doc_get(doc, "status")
+            let status = if status_val.is_empty() { expected_status_for_section(section) } else { status_val }
+
+            if section == "done" || section == "archive" {
+                done_ids.push(item_id.clone())
+            }
+
+            match (section) {
+                "proposals" => c_proposals += 1,
+                "promoted" => c_promoted += 1,
+                "rejected" => c_rejected += 1,
+                "backlog" => c_backlog += 1,
+                "in-progress" => c_in_progress += 1,
+                "done" => c_done += 1,
+                "archive" => c_archive += 1,
+                _ => (),
+            }
+
+            items.push(BoardItem {
+                id: item_id,
+                title: doc_get(doc, "title"),
+                filename: fname.clone(),
+                rel_path: rel_path,
+                kind: if is_prop { "proposal" } else { "task" },
+                section: section.clone(),
+                status: status,
+                priority: prio,
+                lane: doc_get(doc, "lane"),
+                suggested_lane: doc_get(doc, "suggested_lane"),
+                category: doc_get(doc, "category"),
+                task_kind: doc_get(doc, "kind"),
+                blocked_by: doc_get_list(doc, "blocked_by"),
+                needs_approval: doc_get_bool(doc, "needs_approval"),
+                promoted_from: doc_get(doc, "promoted_from"),
+                promoted_to: doc_get(doc, "promoted_to"),
+                submitted_by: doc_get(doc, "submitted_by"),
+                related_tasks: doc_get_list(doc, "related_tasks"),
+                layers_touched: doc_get_list(doc, "layers_touched"),
+                updated: doc_get(doc, "updated"),
+                dod_total: dod.total,
+                dod_checked: dod.checked,
+                dod_unchecked: dod.unchecked,
+            })
+        }
+    }
+
+    let c_blocked: u64 = 0
+    let c_eligible: u64 = 0
+    for item in items {
+        if item.section == "backlog" {
+            let blocked = false
+            for dep in item.blocked_by {
+                if !vec_contains_str(done_ids, dep) {
+                    blocked = true
+                    break
+                }
+            }
+            if blocked {
+                c_blocked += 1
+            } else if item.is_eligible(done_ids, lanes) {
+                c_eligible += 1
+            }
+        }
+    }
+
+    let pick = compute_supervisor_pick(items, done_ids, lanes, cfg.max_claim)
+
+    BoardSnapshot {
+        repo_root: cfg.repo_root.clone(),
+        board_dir: cfg.board_dir.clone(),
+        lanes_file: cfg.lanes_file.clone(),
+        state_file: cfg.state_file.clone(),
+        lanes: lanes,
+        counts: BoardCounts {
+            proposals: c_proposals,
+            promoted: c_promoted,
+            rejected: c_rejected,
+            backlog: c_backlog,
+            in_progress: c_in_progress,
+            done: c_done,
+            archive: c_archive,
+            blocked: c_blocked,
+            eligible: c_eligible,
+        },
+        next_pick: pick,
+        items: items,
+    }
+}
+
+pub fn compute_supervisor_pick(
+    items: [BoardItem],
+    done_ids: Vec<str>,
+    lanes: Vec<str>,
+    max_claim: u64,
+) -> Option<SupervisorPick> {
+    let eligible: Vec<BoardItem> = []
+    for item in items {
+        if item.is_eligible(done_ids, lanes) {
+            eligible.push(item.clone())
+        }
+    }
+    if eligible.is_empty() {
+        return .None
+    }
+
+    // Rank by highest priority tier first (critical=0 < high=1 < normal=2 < low=3).
+    let best_rank: u64 = 4
+    for item in eligible {
+        let p = parse_priority(item.priority) ?? .Normal
+        let r = priority_rank(p)
+        if r < best_rank {
+            best_rank = r
+        }
+    }
+
+    let best_prio_str = match (best_rank) {
+        0 => "critical",
+        1 => "high",
+        2 => "normal",
+        _ => "low",
+    }
+
+    // Count eligible tasks per lane at the winning priority tier.
+    let lane_counts: Map<str, u64> = Map.new()
+    let lane_order: Vec<str> = lanes.clone()
+    for item in eligible {
+        let p = parse_priority(item.priority) ?? .Normal
+        if priority_rank(p) == best_rank {
+            let prev = lane_counts.lookup(item.lane) ?? 0
+            lane_counts.insert(item.lane.clone(), prev + 1)
+            if !vec_contains_str(lane_order, item.lane) {
+                lane_order.push(item.lane.clone())
+            }
+        }
+    }
+
+    // Pick lane with highest count; tie-break by lanes.md order.
+    let chosen_lane = ""
+    let chosen_count: u64 = 0
+    for lane in lane_order {
+        let cnt = lane_counts.lookup(lane) ?? 0
+        if cnt > chosen_count {
+            chosen_count = cnt
+            chosen_lane = lane.clone()
+        }
+    }
+
+    if chosen_lane.is_empty() {
+        return .None
+    }
+
+    let ids: Vec<str> = []
+    for item in eligible {
+        let p = parse_priority(item.priority) ?? .Normal
+        if priority_rank(p) == best_rank && item.lane == chosen_lane {
+            if ids.len() < max_claim {
+                ids.push(item.id.clone())
+            }
+        }
+    }
+
+    .Some(SupervisorPick {
+        priority: best_prio_str,
+        lane: chosen_lane,
+        eligible_ids: ids,
+    })
+}
+
+pub fn next_id(cfg: Config, prefix: str) -> str needs { std.sys.Fs } {
+    let upper = std.text.ascii_upper_str(prefix.trim())
+    let max_num: u64 = 0
+    for section in all_sections() {
+        let files = list_section_files(cfg, section)
+        let dir = section_dir(cfg.board_dir, section)
+        for fname in files {
+            if parse_id_number(fname, upper) is .Some(n) {
+                if n > max_num {
+                    max_num = n
+                }
+            }
+            let full_path = std.path.join(dir, fname)
+            let raw = std.sys.Fs.read_text(full_path) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+            let doc = parse_doc(raw)
+            let id = doc_get(doc, "id")
+            if parse_id_number(id, upper) is .Some(n) {
+                if n > max_num {
+                    max_num = n
+                }
+            }
+        }
+    }
+    format_id(upper, max_num + 1)
+}
+
+pub fn find_item_file(cfg: Config, id: str, allowed_sections: [str]) -> Option<(str, str, str)> needs { std.sys.Fs } {
+    for section in allowed_sections {
+        let dir = section_dir(cfg.board_dir, section)
+        let files = list_section_files(cfg, section)
+        for fname in files {
+            let full_path = std.path.join(dir, fname)
+            if fname.starts_with("$id-") || fname == "$id.md" {
+                return .Some((section.clone(), fname.clone(), full_path))
+            }
+            let raw = std.sys.Fs.read_text(full_path) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+            let doc = parse_doc(raw)
+            if doc_get(doc, "id") == id {
+                return .Some((section.clone(), fname.clone(), full_path))
+            }
+        }
+    }
+    .None
+}
+
+pub fn get_item_detail(cfg: Config, id: str) -> Option<(BoardItem, str)> needs { std.sys.Fs } {
+    let snap = scan_board(cfg)
+    for item in snap.items {
+        if item.id == id {
+            let full_path = std.path.join(section_dir(cfg.board_dir, item.section), item.filename)
+            let raw = std.sys.Fs.read_text(full_path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+            return .Some((item.clone(), raw))
+        }
+    }
+    .None
+}
+
+pub fn create_proposal(
+    cfg: Config,
+    title: str,
+    category: str,
+    priority: str,
+    suggested_lane: str,
+    submitted_by: str,
+    evidence: str,
+    proposal_body: str,
+    suggested_scope: [str],
+    files: [str],
+    today: str,
+) -> BoardItem needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    let clean_title = title.trim()
+    if clean_title.is_empty() {
+        fail BoardError { message: "Proposal title cannot be empty." }
+    }
+    let cat = match (std.text.ascii_lower_str(category.trim())) {
+        "defect" => "defect",
+        _ => "enhancement",
+    }
+    let prio = if parse_priority(priority) is .Some(p) { priority_str(p) } else { "normal" }
+    let submitter = if submitted_by.trim().is_empty() { "scout" } else { submitted_by.trim() }
+    let prop_dir = section_dir(cfg.board_dir, "proposals")
+    std.sys.Fs.make_dir_all(prop_dir)?
+
+    let prop_id = next_id(cfg, "PROP")
+    let slug = slugify(clean_title)
+    let filename = "$prop_id-$slug.md"
+    let full_path = std.path.join(prop_dir, filename)
+
+    let scope_md = if suggested_scope.len() == 0 {
+        "- Define concrete acceptance criteria on promote\n"
+    } else {
+        let s = ""
+        for item in suggested_scope {
+            s.push("- $item\n")
+        }
+        s
+    }
+
+    let files_md = if files.len() == 0 {
+        "- (to be confirmed)\n"
+    } else {
+        let s = ""
+        for f in files {
+            s.push("- `$f`\n")
+        }
+        s
+    }
+
+    let ev = if evidence.trim().is_empty() { "(see observation)" } else { evidence.trim() }
+    let body_text = if proposal_body.trim().is_empty() { clean_title } else { proposal_body.trim() }
+
+    let content = """
+---
+id: $prop_id
+title: $clean_title
+status: proposed
+priority: $prio
+category: $cat
+suggested_lane: $suggested_lane
+related_tasks: []
+promoted_to:
+submitted_by: $submitter
+updated: "$today"
+---
+
+## Evidence / Observation
+
+$ev
+
+## Proposed Improvement
+
+$body_text
+
+## Suggested Scope
+
+$scope_md
+## Files Involved
+
+$files_md
+## PM Triage Notes
+
+(pending)
+
+## Comments
+"""
+
+    write_text_file(full_path, content)?
+    let rel_path = std.path.relative(cfg.repo_root, full_path)
+    BoardItem {
+        id: prop_id,
+        title: clean_title.clone(),
+        filename: filename,
+        rel_path: rel_path,
+        kind: "proposal",
+        section: "proposals",
+        status: "proposed",
+        priority: prio,
+        lane: "",
+        suggested_lane: suggested_lane.clone(),
+        category: cat,
+        task_kind: "",
+        blocked_by: [],
+        needs_approval: false,
+        promoted_from: "",
+        promoted_to: "",
+        submitted_by: submitter.clone(),
+        related_tasks: [],
+        layers_touched: [],
+        updated: today.clone(),
+        dod_total: 0,
+        dod_checked: 0,
+        dod_unchecked: [],
+    }
+}
+
+pub fn promote_proposal(
+    cfg: Config,
+    prop_id: str,
+    lane: str,
+    priority_override: str,
+    blocked_by: [str],
+    dod_items: [str],
+    title_override: str,
+    add_lane_if_missing: bool,
+    today: str,
+) -> PromoteResult needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    if find_item_file(cfg, prop_id, ["promoted"]) is .Some(_) {
+        fail BoardError { message: "Proposal $prop_id is already promoted in proposals/promoted/." }
+    }
+    let .Some((_, prop_fname, prop_path)) = find_item_file(cfg, prop_id, ["proposals"]) else {
+        fail BoardError { message: "Open proposal $prop_id not found in proposals/." }
+    }
+
+    let clean_lane = lane.trim()
+    if clean_lane.is_empty() {
+        fail BoardError { message: "A valid lane is required to promote $prop_id." }
+    }
+    let lanes = read_lanes(cfg)
+    if !lanes.is_empty() && !vec_contains_str(lanes, clean_lane) {
+        if add_lane_if_missing {
+            ensure_lane(cfg, clean_lane)?
+        } else {
+            fail BoardError { message: "Unknown lane '$clean_lane'. Pass add_lane=true or add it to lanes.md." }
+        }
+    }
+
+    let prop_raw = std.sys.Fs.read_text(prop_path) catch { _ => fail BoardError { message: "Failed to read $prop_path" } }
+    let prop_doc = parse_doc(prop_raw)
+    let task_title = if !title_override.trim().is_empty() {
+        title_override.trim().clone()
+    } else {
+        doc_get(prop_doc, "title")
+    }
+    let prop_cat = std.text.ascii_lower_str(doc_get(prop_doc, "category"))
+    let is_defect = prop_cat == "defect"
+    let task_kind = if is_defect { "bug" } else { "task" }
+    let prio_src = if !priority_override.trim().is_empty() { priority_override } else { doc_get(prop_doc, "priority") }
+    let prio = if parse_priority(prio_src) is .Some(p) { priority_str(p) } else { "normal" }
+
+    let task_id = next_id(cfg, "TASK")
+    let raw_slug = slugify(task_title)
+    let task_slug = if is_defect && !raw_slug.starts_with("bug-") {
+        "bug-$raw_slug"
+    } else {
+        raw_slug
+    }
+
+    let backlog_dir = section_dir(cfg.board_dir, "backlog")
+    let promoted_dir = section_dir(cfg.board_dir, "promoted")
+    std.sys.Fs.make_dir_all(backlog_dir)?
+    std.sys.Fs.make_dir_all(promoted_dir)?
+
+    let task_fname = "$task_id-$task_slug.md"
+    let task_path = std.path.join(backlog_dir, task_fname)
+    let dod_md = if dod_items.len() == 0 {
+        "- [ ] Deliver outcome described in Context with automated tests\n"
+    } else {
+        let s = ""
+        for item in dod_items {
+            s.push("- [ ] $item\n")
+        }
+        s
+    }
+
+    let task_doc = parse_doc("---\nid: $task_id\n---\n")
+    doc_set_field(mut task_doc, "id", task_id)
+    doc_set_field(mut task_doc, "title", task_title)
+    doc_set_field(mut task_doc, "status", "backlog")
+    doc_set_field(mut task_doc, "priority", prio)
+    doc_set_field(mut task_doc, "lane", clean_lane)
+    doc_set_field(mut task_doc, "kind", task_kind)
+    if !prop_cat.is_empty() {
+        doc_set_field(mut task_doc, "category", prop_cat)
+    }
+    let deps: Vec<str> = []
+    for d in blocked_by {
+        deps.push(d.clone())
+    }
+    doc_set_list(mut task_doc, "blocked_by", deps)
+    doc_set_field(mut task_doc, "needs_approval", "false")
+    doc_set_field(mut task_doc, "promoted_from", prop_id)
+    doc_set_list(mut task_doc, "layers_touched", [])
+    doc_set_field(mut task_doc, "updated", today)
+    task_doc.body = """
+## Context / Problem
+
+Promoted from `$prop_id`.
+
+${prop_doc.body.trim()}
+
+## Definition of Done
+
+$dod_md
+## Agent Handoff Notes
+
+(not started)
+
+## Comments
+"""
+
+    write_text_file(task_path, serialize_doc(task_doc, task_frontmatter_keys()))?
+
+    // Archive the proposal by updating frontmatter, writing to proposals/promoted/, and removing original.
+    doc_set_field(mut prop_doc, "status", "promoted")
+    doc_set_field(mut prop_doc, "promoted_to", task_id)
+    doc_set_field(mut prop_doc, "updated", today)
+    prop_doc.body = append_to_section(prop_doc.body, "PM Triage Notes", "- $today — promoted to `$task_id` (lane: `$clean_lane`, priority: `$prio`).")
+    let archive_path = std.path.join(promoted_dir, prop_fname)
+    write_text_file(archive_path, serialize_doc(prop_doc, proposal_frontmatter_keys()))?
+    std.sys.Fs.remove(prop_path)?
+
+    PromoteResult {
+        proposal_id: prop_id.clone(),
+        task_id: task_id,
+        task_path: task_path,
+        proposal_archive_path: archive_path,
+        lane: clean_lane.clone(),
+        priority: prio,
+        task_kind: task_kind,
+    }
+}
+
+pub fn reject_proposal(
+    cfg: Config,
+    prop_id: str,
+    reason: str,
+    today: str,
+) -> str needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    let .Some((_, prop_fname, prop_path)) = find_item_file(cfg, prop_id, ["proposals"]) else {
+        fail BoardError { message: "Open proposal $prop_id not found in proposals/." }
+    }
+    let raw = std.sys.Fs.read_text(prop_path) catch { _ => fail BoardError { message: "Failed to read $prop_path" } }
+    let doc = parse_doc(raw)
+    doc_set_field(mut doc, "status", "rejected")
+    doc_set_field(mut doc, "updated", today)
+    let clean_reason = if reason.trim().is_empty() { "Rejected during PM triage." } else { reason.trim() }
+    doc.body = append_to_section(doc.body, "PM Triage Notes", "- $today — rejected: $clean_reason")
+
+    let rejected_dir = section_dir(cfg.board_dir, "rejected")
+    std.sys.Fs.make_dir_all(rejected_dir)?
+    let dest = std.path.join(rejected_dir, prop_fname)
+    write_text_file(dest, serialize_doc(doc, proposal_frontmatter_keys()))?
+    std.sys.Fs.remove(prop_path)?
+    dest
+}
+
+pub fn claim_task(
+    cfg: Config,
+    task_id: str,
+    today: str,
+) -> str needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    let .Some((_, fname, path)) = find_item_file(cfg, task_id, ["backlog"]) else {
+        fail BoardError { message: "Task $task_id not found in backlog/." }
+    }
+    let raw = std.sys.Fs.read_text(path) catch { _ => fail BoardError { message: "Failed to read $path" } }
+    let doc = parse_doc(raw)
+    let deps = doc_get_list(doc, "blocked_by")
+    if !deps.is_empty() {
+        let snap = scan_board(cfg)
+        let done_ids: Vec<str> = []
+        for item in snap.items {
+            if item.section == "done" || item.section == "archive" {
+                done_ids.push(item.id.clone())
+            }
+        }
+        for dep in deps {
+            if !vec_contains_str(done_ids, dep) {
+                fail BoardError { message: "Task $task_id is blocked by $dep (not in done/)." }
+            }
+        }
+    }
+
+    doc_set_field(mut doc, "status", "in-progress")
+    doc_set_field(mut doc, "updated", today)
+    let dest_dir = section_dir(cfg.board_dir, "in-progress")
+    std.sys.Fs.make_dir_all(dest_dir)?
+    let dest = std.path.join(dest_dir, fname)
+    write_text_file(dest, serialize_doc(doc, task_frontmatter_keys()))?
+    std.sys.Fs.remove(path)?
+    dest
+}
+
+pub fn complete_task(
+    cfg: Config,
+    task_id: str,
+    handoff_notes: str,
+    force: bool,
+    today: str,
+) -> CompleteResult needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    let .Some((_, fname, path)) = find_item_file(cfg, task_id, ["in-progress"]) else {
+        fail BoardError { message: "Task $task_id not found in in-progress/. Claim it first." }
+    }
+    let raw = std.sys.Fs.read_text(path) catch { _ => fail BoardError { message: "Failed to read $path" } }
+    let doc = parse_doc(raw)
+    let dod = parse_dod(doc.body)
+    if !force && !dod.unchecked.is_empty() {
+        let first = dod.unchecked[0]
+        let n = dod.unchecked.len()
+        fail BoardError { message: "Cannot complete $task_id: $n unchecked DoD item(s) (first: '$first'). Pass force=true only to override." }
+    }
+
+    doc_set_field(mut doc, "status", "done")
+    doc_set_field(mut doc, "updated", today)
+    if !handoff_notes.trim().is_empty() {
+        doc.body = replace_section(doc.body, "Agent Handoff Notes", handoff_notes.trim())
+    }
+
+    let dest_dir = section_dir(cfg.board_dir, "done")
+    std.sys.Fs.make_dir_all(dest_dir)?
+    let dest = std.path.join(dest_dir, fname)
+    write_text_file(dest, serialize_doc(doc, task_frontmatter_keys()))?
+    std.sys.Fs.remove(path)?
+
+    // Remove completed task ID from blocked_by in all backlog tasks.
+    let unblocked: Vec<str> = []
+    let backlog_dir = section_dir(cfg.board_dir, "backlog")
+    for bf in list_section_files(cfg, "backlog") {
+        let bp = std.path.join(backlog_dir, bf)
+        let braw = std.sys.Fs.read_text(bp) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        let bdoc = parse_doc(braw)
+        let deps = doc_get_list(bdoc, "blocked_by")
+        if vec_contains_str(deps, task_id) {
+            let next_deps: Vec<str> = []
+            for d in deps {
+                if d != task_id {
+                    next_deps.push(d.clone())
+                }
+            }
+            doc_set_list(mut bdoc, "blocked_by", next_deps)
+            doc_set_field(mut bdoc, "updated", today)
+            write_text_file(bp, serialize_doc(bdoc, task_frontmatter_keys()))?
+            let bid = doc_get(bdoc, "id")
+            unblocked.push(if bid.is_empty() { id_from_filename(bf) } else { bid })
+        }
+    }
+
+    CompleteResult {
+        task_id: task_id.clone(),
+        done_path: dest,
+        unblocked_ids: unblocked,
+    }
+}
+
+pub fn return_task(
+    cfg: Config,
+    task_id: str,
+    blocker_note: str,
+    today: str,
+) -> str needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    let .Some((_, fname, path)) = find_item_file(cfg, task_id, ["in-progress"]) else {
+        fail BoardError { message: "Task $task_id not found in in-progress/." }
+    }
+    let raw = std.sys.Fs.read_text(path) catch { _ => fail BoardError { message: "Failed to read $path" } }
+    let doc = parse_doc(raw)
+    doc_set_field(mut doc, "status", "backlog")
+    doc_set_field(mut doc, "updated", today)
+    let note = if blocker_note.trim().is_empty() { "Returned to backlog." } else { blocker_note.trim() }
+    doc.body = append_to_section(doc.body, "Agent Handoff Notes", "- $today — returned to backlog: $note")
+
+    let dest_dir = section_dir(cfg.board_dir, "backlog")
+    std.sys.Fs.make_dir_all(dest_dir)?
+    let dest = std.path.join(dest_dir, fname)
+    write_text_file(dest, serialize_doc(doc, task_frontmatter_keys()))?
+    std.sys.Fs.remove(path)?
+    dest
+}
+
+pub fn lint_board(cfg: Config, fix: bool) -> Vec<LintIssue> needs { std.sys.Fs } {
+    let issues: Vec<LintIssue> = []
+    let lanes = read_lanes(cfg)
+    let seen_ids: Map<str, str> = Map.new()
+    let promoted_ids: Vec<str> = []
+
+    // Pre-scan promoted archive to catch stale open proposals.
+    for fname in list_section_files(cfg, "promoted") {
+        let fp = std.path.join(section_dir(cfg.board_dir, "promoted"), fname)
+        let raw = std.sys.Fs.read_text(fp) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        let doc = parse_doc(raw)
+        let id = doc_get(doc, "id")
+        if !id.is_empty() {
+            promoted_ids.push(id)
+        } else {
+            promoted_ids.push(id_from_filename(fname))
+        }
+    }
+
+    for section in all_sections() {
+        let dir = section_dir(cfg.board_dir, section)
+        let files = list_section_files(cfg, section)
+        for fname in files {
+            let fp = std.path.join(dir, fname)
+            let rel = std.path.relative(cfg.repo_root, fp)
+            let raw = std.sys.Fs.read_text(fp) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+            let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" }
+            let lines = split_lines_keep_empty(raw)
+
+            if lines.is_empty() || lines[0].trim() != "---" {
+                issues.push(LintIssue {
+                    file: rel,
+                    line: 1,
+                    rule: "frontmatter-missing",
+                    message: "File does not start with YAML frontmatter delimiter '---'.",
+                    fixed: false,
+                })
+                continue
+            }
+
+            let close_idx: u64 = 0
+            let found_close = false
+            for i in 1..lines.len() {
+                if lines[i].trim() == "---" {
+                    close_idx = i
+                    found_close = true
+                    break
+                }
+            }
+            if !found_close {
+                issues.push(LintIssue {
+                    file: rel,
+                    line: 1,
+                    rule: "frontmatter-unclosed",
+                    message: "Opening '---' has no matching closing '---'.",
+                    fixed: false,
+                })
+                continue
+            }
+
+            let changed = false
+            for i in 1..close_idx {
+                let line = lines[i].clone()
+                if line.starts_with("\t") {
+                    let fixed_line = line.replace("\t", "  ")
+                    issues.push(LintIssue {
+                        file: rel.clone(),
+                        line: i + 1,
+                        rule: "frontmatter-tabs",
+                        message: "Leading tab indentation in frontmatter.",
+                        fixed: fix,
+                    })
+                    if fix {
+                        line = fixed_line
+                        changed = true
+                    }
+                }
+                let rtrimmed = trim_suffix(trim_suffix(line, " "), "\t")
+                if rtrimmed != line {
+                    issues.push(LintIssue {
+                        file: rel.clone(),
+                        line: i + 1,
+                        rule: "frontmatter-trailing-whitespace",
+                        message: "Trailing whitespace in frontmatter.",
+                        fixed: fix,
+                    })
+                    if fix {
+                        line = rtrimmed
+                        changed = true
+                    }
+                }
+                let colon_opt = line.find(":") catch { NotFound => 999999 }
+                if colon_opt != 999999 && colon_opt > 0 && (colon_opt + 1) < line.len() {
+                    let key_part = line[0..colon_opt]
+                    let next_byte = line.byte(colon_opt + 1)
+                    if !key_part.contains(" ") && !key_part.starts_with("#") && next_byte != 32 && next_byte != 9 {
+                        let fixed_line = "$key_part: ${line[(colon_opt + 1)..line.len()]}"
+                        issues.push(LintIssue {
+                            file: rel.clone(),
+                            line: i + 1,
+                            rule: "frontmatter-colon-spacing",
+                            message: "Missing space after colon for key '$key_part'.",
+                            fixed: fix,
+                        })
+                        if fix {
+                            line = fixed_line
+                            changed = true
+                        }
+                    }
+                }
+                if quote_unquoted_date_line(line) is .Some(fixed_line) {
+                    issues.push(LintIssue {
+                        file: rel.clone(),
+                        line: i + 1,
+                        rule: "frontmatter-unquoted-date",
+                        message: "Unquoted ISO date value should be quoted.",
+                        fixed: fix,
+                    })
+                    if fix {
+                        line = fixed_line
+                        changed = true
+                    }
+                }
+                lines[i] = line
+            }
+
+            if changed && fix {
+                let updated = std.text.join(lines, eol)
+                write_text_file(fp, updated) catch { std.sys.IoError { .. } => changed = false }
+            }
+
+            let doc = parse_doc(std.text.join(lines, eol))
+            let id = doc_get(doc, "id")
+            if !id.is_empty() {
+                if seen_ids.lookup(id) is .Some(prev_rel) {
+                    issues.push(LintIssue {
+                        file: rel.clone(),
+                        line: 1,
+                        rule: "duplicate-id",
+                        message: "Duplicate id '$id' (also in $prev_rel).",
+                        fixed: false,
+                    })
+                } else {
+                    seen_ids.insert(id.clone(), rel.clone())
+                }
+            }
+
+            let status = doc_get(doc, "status")
+            let want_status = expected_status_for_section(section)
+            if section == "proposals" && (status == "promoted" || vec_contains_str(promoted_ids, id)) {
+                issues.push(LintIssue {
+                    file: rel.clone(),
+                    line: 1,
+                    rule: "stale-open-proposal",
+                    message: "Open proposal '$id' is already promoted; remove or archive it.",
+                    fixed: false,
+                })
+            } else if !status.is_empty() && section != "archive" && status != want_status {
+                issues.push(LintIssue {
+                    file: rel.clone(),
+                    line: 1,
+                    rule: "status-folder-mismatch",
+                    message: "Status '$status' does not match folder '$section' (expected '$want_status').",
+                    fixed: false,
+                })
+            }
+
+            let prio = doc_get(doc, "priority")
+            if !prio.is_empty() && parse_priority(prio).is_none() {
+                issues.push(LintIssue {
+                    file: rel.clone(),
+                    line: 1,
+                    rule: "invalid-priority",
+                    message: "Invalid priority '$prio' (expected critical|high|normal|low).",
+                    fixed: false,
+                })
+            }
+
+            let lane = doc_get(doc, "lane")
+            if !lane.is_empty() && !lanes.is_empty() && !vec_contains_str(lanes, lane) {
+                issues.push(LintIssue {
+                    file: rel.clone(),
+                    line: 1,
+                    rule: "unknown-lane",
+                    message: "Lane '$lane' is not listed in lanes.md.",
+                    fixed: false,
+                })
+            }
+        }
+    }
+
+    issues
+}
+
+fn quote_unquoted_date_line(line: str) -> Option<str> {
+    let trimmed = line.trim()
+    if trimmed.starts_with("#") {
+        return .None
+    }
+    let colon = line.find(":") catch { NotFound => return .None }
+    let key = line[0..colon]
+    let val = line[(colon + 1)..line.len()].trim()
+    if val.is_empty() || val.starts_with("\"") || val.starts_with("'") {
+        return .None
+    }
+    if is_iso_date(val) {
+        return .Some("$key: \"$val\"")
+    }
+    .None
+}
+
+pub fn id_from_filename(fname: str) -> str {
+    let base = trim_suffix(fname, ".md")
+    let dash1 = base.find("-") catch { NotFound => return base.clone() }
+    let after1 = base[(dash1 + 1)..base.len()]
+    let dash2 = after1.find("-") catch { NotFound => return base.clone() }
+    base[0..(dash1 + 1 + dash2)].clone()
+}
+
+pub fn write_text_file(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(content))?
+}

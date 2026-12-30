@@ -1,0 +1,7 @@
+// Generated from package.blood during release builds.
+// Run CI or update this value to match package.blood for local builds.
+namespace gluebot
+
+pub fn gluebot_version() -> str {
+    "0.1.0"
+}

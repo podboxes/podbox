@@ -1,0 +1,200 @@
+// CLI entry point for gluebot.
+namespace gluebot
+
+pub fn help_text() -> str {
+    """
+gluebot v${gluebot_version()} — flat-file agent board, workflow roles, and stdio MCP server
+
+Usage:
+  gluebot init [--root DIR] [--board DIR] [--agents all|skills|claude|cursor|none] [--lanes a,b,c]
+  gluebot status [--root DIR] [--json]
+  gluebot list [--root DIR] [--section S] [--lane L] [--priority P] [--eligible] [--json]
+  gluebot next-id <PROP|TASK> [--root DIR]
+  gluebot lint [--root DIR] [--fix]
+  gluebot prompt <scout|pm|supervisor|build|review|architect> [--root DIR] [--focus TEXT]
+  gluebot mcp [--root DIR]
+  gluebot --version
+  gluebot --help
+"""
+}
+
+fn flag_value(args: [str], flag: str, fallback: str) -> str {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == flag && (i + 1) < args.len() {
+            return args[i + 1].clone()
+        }
+        let prefix = "$flag="
+        if args[i].starts_with(prefix) {
+            return args[i][prefix.len()..args[i].len()].clone()
+        }
+        i += 1
+    }
+    fallback.clone()
+}
+
+fn has_flag(args: [str], flag: str) -> bool {
+    for a in args {
+        if a == flag {
+            return true
+        }
+    }
+    false
+}
+
+fn today_iso_utc() -> str needs { std.sys.Clock } {
+    // Convert Unix epoch nanoseconds to UTC YYYY-MM-DD (Howard Hinnant's civil-from-days).
+    let ts = std.sys.Clock.wall()
+    let secs = ts.ns / 1_000_000_000
+    let z = secs / 86_400 + 719_468
+    let era = if z >= 0 { z / 146_097 } else { (z - 146_096) / 146_097 }
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    let ms = if m < 10 { "0$m" } else { "$m" }
+    let ds = if d < 10 { "0$d" } else { "$d" }
+    "$year-$ms-$ds"
+}
+
+fn format_status_text(snap: BoardSnapshot) -> str {
+    let out = "gluebot board: ${snap.board_dir}\n"
+    out.push("  proposals:   ${snap.counts.proposals} (promoted: ${snap.counts.promoted}, rejected: ${snap.counts.rejected})\n")
+    out.push("  backlog:     ${snap.counts.backlog} (eligible: ${snap.counts.eligible}, blocked: ${snap.counts.blocked})\n")
+    out.push("  in-progress: ${snap.counts.in_progress}\n")
+    out.push("  done:        ${snap.counts.done} (archive: ${snap.counts.archive})\n")
+    if snap.next_pick is .Some(pick) {
+        let ids = std.text.join(pick.eligible_ids, ", ")
+        out.push("  next pick:   ${pick.priority} / ${pick.lane} [$ids]\n")
+    } else {
+        out.push("  next pick:   (none eligible)\n")
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() || has_flag(args, "--help") || has_flag(args, "-h") || args[0] == "help" {
+        std.sys.Stdio.write_out(help_text())?
+        return 0
+    }
+    if has_flag(args, "--version") || has_flag(args, "-V") || args[0] == "version" {
+        std.sys.Stdio.write_out("gluebot ${gluebot_version()}\n")?
+        return 0
+    }
+
+    let cmd = args[0]
+    let rest = args.slice(1, args.len())
+    let root = flag_value(rest, "--root", ".")
+    let today = today_iso_utc()
+
+    match (cmd) {
+        "init" => {
+            let board_rel = flag_value(rest, "--board", ".board")
+            let agents_mode = flag_value(rest, "--agents", "all")
+            let lanes_csv = flag_value(rest, "--lanes", "")
+            let lanes: Vec<str> = if lanes_csv.is_empty() { [] } else { lanes_csv.split(",") }
+            let created = init_board(root, board_rel, lanes, agents_mode) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("gluebot init failed: filesystem error")
+                    return 1
+                },
+            }
+            let out = "Initialized gluebot board at $board_rel (${created.len()} file(s) created).\n\n${render_mcp_setup_snippets()}"
+            std.sys.Stdio.write_out(out)?
+            0
+        },
+        "status" => {
+            let cfg = load_config(root)
+            let snap = scan_board(cfg)
+            if has_flag(rest, "--json") {
+                std.sys.Stdio.write_out("${std.json.encode<BoardSnapshot>(snap)}\n")?
+            } else {
+                std.sys.Stdio.write_out(format_status_text(snap))?
+            }
+            0
+        },
+        "list" => {
+            let cfg = load_config(root)
+            let section = flag_value(rest, "--section", "")
+            let lane = flag_value(rest, "--lane", "")
+            let priority = flag_value(rest, "--priority", "")
+            let eligible = has_flag(rest, "--eligible")
+            let items = filter_board_items(cfg, section, lane, priority, "", eligible, "")
+            if has_flag(rest, "--json") {
+                std.sys.Stdio.write_out("${std.json.encode<Vec<BoardItem>>(items)}\n")?
+            } else {
+                let out = ""
+                for item in items {
+                    let lane_s = if !item.lane.is_empty() { item.lane } else { item.suggested_lane }
+                    out.push("${item.id}\t${item.section}\t${item.priority}\t$lane_s\t${item.title}\n")
+                }
+                std.sys.Stdio.write_out(out)?
+            }
+            0
+        },
+        "next-id" => {
+            let prefix = if rest.len() > 0 && !rest[0].starts_with("-") { rest[0] } else { "TASK" }
+            let cfg = load_config(root)
+            let id = next_id(cfg, prefix)
+            std.sys.Stdio.write_out("$id\n")?
+            0
+        },
+        "lint" => {
+            let cfg = load_config(root)
+            let fix = has_flag(rest, "--fix") || has_flag(rest, "--write")
+            let issues = lint_board(cfg, fix)
+            if issues.is_empty() {
+                std.sys.Stdio.write_out("gluebot lint OK — no issues found.\n")?
+                return 0
+            }
+            let unfixed: u64 = 0
+            let out = ""
+            for issue in issues {
+                let tag = if issue.fixed { "fixed" } else { "error" }
+                if !issue.fixed {
+                    unfixed += 1
+                }
+                out.push("[$tag] ${issue.file}:${issue.line} (${issue.rule}): ${issue.message}\n")
+            }
+            std.sys.Stdio.write_out(out)?
+            if unfixed > 0 { 1 } else { 0 }
+        },
+        "prompt" => {
+            if rest.is_empty() {
+                std.sys.Stdio.eprintln("usage: gluebot prompt <scout|pm|supervisor|build|review|architect>")
+                return 1
+            }
+            let role = rest[0]
+            let focus = flag_value(rest, "--focus", "")
+            let mode = flag_value(rest, "--mode", "enhancement")
+            let task_id = flag_value(rest, "--task", "")
+            let scope = flag_value(rest, "--scope", "")
+            let cfg = load_config(root)
+            if render_role(role, cfg.board_dir, cfg.lanes_file, cfg.state_file, focus, mode, task_id, scope) is .Some(text) {
+                std.sys.Stdio.write_out("$text\n")?
+                0
+            } else {
+                std.sys.Stdio.eprintln("unknown role '$role' (expected: scout, pm, supervisor, build, review, architect)")
+                1
+            }
+        },
+        "mcp" => {
+            run_mcp_stdio(root, today) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("gluebot mcp exited with error")
+                    return 1
+                },
+            }
+            0
+        },
+        _ => {
+            std.sys.Stdio.eprintln("unknown command '$cmd'\n${help_text()}")
+            1
+        },
+    }
+}

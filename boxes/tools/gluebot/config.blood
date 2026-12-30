@@ -1,0 +1,134 @@
+// Configuration loading and board directory auto-discovery.
+namespace gluebot
+
+pub struct Config {
+    pub repo_root: str
+    pub board_dir: str
+    pub lanes_file: str
+    pub state_file: str
+    pub max_claim: u64
+}
+
+pub fn default_config(repo_root: str) -> Config {
+    let root = normalize_root(repo_root)
+    Config {
+        repo_root: root.clone(),
+        board_dir: std.path.join(root, ".board"),
+        lanes_file: std.path.join(root, ".board/lanes.md"),
+        state_file: std.path.join(root, ".board/state.md"),
+        max_claim: 8,
+    }
+}
+
+pub fn normalize_root(repo_root: str) -> str {
+    let t = repo_root.trim()
+    if t.is_empty() { "." } else { t }
+}
+
+pub fn unquote_value(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        return t[1..(t.len() - 1)].clone()
+    }
+    if t.len() >= 2 && t.starts_with("'") && t.ends_with("'") {
+        return t[1..(t.len() - 1)].clone()
+    }
+    t.clone()
+}
+
+pub fn resolve_path(root: str, p: str) -> str {
+    if p.starts_with("/") {
+        p.clone()
+    } else {
+        std.path.join(root, p)
+    }
+}
+
+pub fn parse_config_toml(repo_root: str, text: str) -> Config {
+    let cfg = default_config(repo_root)
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with("[") {
+            continue
+        }
+        let eq_pos = line.find("=") catch { NotFound => continue }
+        let key = line[0..eq_pos].trim()
+        let val = unquote_value(line[(eq_pos + 1)..line.len()])
+        if val.is_empty() {
+            continue
+        }
+        match (key) {
+            "board_dir" => {
+                cfg.board_dir = resolve_path(cfg.repo_root, val)
+            },
+            "lanes_file" => {
+                cfg.lanes_file = resolve_path(cfg.repo_root, val)
+            },
+            "state_file" => {
+                cfg.state_file = resolve_path(cfg.repo_root, val)
+            },
+            "max_claim" => {
+                let n = std.num.parse_u64(val) catch { std.Malformed { .. } | std.Overflow { .. } => 8 }
+                if n > 0 {
+                    cfg.max_claim = n
+                }
+            },
+            _ => (),
+        }
+    }
+    cfg
+}
+
+pub fn format_config_toml(board_dir_rel: str, lanes_rel: str, state_rel: str, max_claim: u64) -> str {
+    "# gluebot configuration\nboard_dir = \"$board_dir_rel\"\nlanes_file = \"$lanes_rel\"\nstate_file = \"$state_rel\"\nmax_claim = $max_claim\n"
+}
+
+pub fn load_config(repo_root: str) -> Config needs { std.sys.Fs } {
+    let root = normalize_root(repo_root)
+    let toml_path = std.path.join(root, ".gluebot.toml")
+    if std.sys.Fs.exists(toml_path) catch { std.sys.IoError { .. } => false } {
+        let text = std.sys.Fs.read_text(toml_path) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+        if !text.is_empty() {
+            return parse_config_toml(root, text)
+        }
+    }
+
+    // Auto-discover common board layouts when .gluebot.toml is absent.
+    let dot_board = std.path.join(root, ".board")
+    if std.sys.Fs.exists(dot_board) catch { std.sys.IoError { .. } => false } {
+        return Config {
+            repo_root: root.clone(),
+            board_dir: dot_board.clone(),
+            lanes_file: std.path.join(dot_board, "lanes.md"),
+            state_file: std.path.join(dot_board, "state.md"),
+            max_claim: 8,
+        }
+    }
+
+    let plain_board = std.path.join(root, "board")
+    if std.sys.Fs.exists(plain_board) catch { std.sys.IoError { .. } => false } {
+        let parent_lanes = std.path.join(root, "lanes.md")
+        let board_lanes = std.path.join(plain_board, "lanes.md")
+        let lanes_file = if std.sys.Fs.exists(board_lanes) catch { std.sys.IoError { .. } => false } { board_lanes } else { parent_lanes }
+        return Config {
+            repo_root: root.clone(),
+            board_dir: plain_board.clone(),
+            lanes_file: lanes_file,
+            state_file: std.path.join(plain_board, "state.md"),
+            max_claim: 8,
+        }
+    }
+
+    let posey_board = std.path.join(root, "tools/planner/board")
+    if std.sys.Fs.exists(posey_board) catch { std.sys.IoError { .. } => false } {
+        return Config {
+            repo_root: root.clone(),
+            board_dir: posey_board,
+            lanes_file: std.path.join(root, "tools/planner/lanes.md"),
+            state_file: std.path.join(root, "tools/planner/01-V2-REFACTOR-STATE.md"),
+            max_claim: 8,
+        }
+    }
+
+    default_config(root)
+}

@@ -1,0 +1,7 @@
+[submodule "services/core/tts/vendor/IndexTTS-2"]
+	path = services/core/tts/vendor/IndexTTS-2
+	url = https://github.com/index-tts/index-tts.git
+	ignore = dirty
+[submodule "services/core/tts/vendor/services/core/tts/vendor/FireRedTTS"]
+	path = services/core/tts/vendor/services/core/tts/vendor/FireRedTTS
+	url = https://github.com/FireRedTeam/FireRedTTS
