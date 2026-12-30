@@ -322,7 +322,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }, 250);
   };
 
-  for (const glob of ['**/.board/**/*.md', '**/board/**/*.md', '**/tools/planner/board/**/*.md']) {
+  for (const glob of ['**/.gluebot/**/*.md', '**/.board/**/*.md', '**/board/**/*.md', '**/tools/planner/board/**/*.md']) {
     const watcher = vscode.workspace.createFileSystemWatcher(glob);
     watcher.onDidCreate(debouncedRefresh);
     watcher.onDidChange(debouncedRefresh);

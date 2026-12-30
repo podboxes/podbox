@@ -94,7 +94,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
 
     match (cmd) {
         "init" => {
-            let board_rel = flag_value(rest, "--board", ".board")
+            let board_rel = flag_value(rest, "--board", ".gluebot")
             let agents_mode = flag_value(rest, "--agents", "all")
             let lanes_csv = flag_value(rest, "--lanes", "")
             let lanes: Vec<str> = if lanes_csv.is_empty() { [] } else { lanes_csv.split(",") }

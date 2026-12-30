@@ -43,7 +43,7 @@ updated: 2026-12-29
 
 test "full board lifecycle with MemFs (init -> propose -> promote -> claim -> return -> complete)" {
     provide { std.sys.MemFs } {
-        let created = init_board("/repo", ".board", ["core", "ui"], "all")?
+        let created = init_board("/repo", ".gluebot", ["core", "ui"], "all")?
         assert created.len() > 0
         assert std.sys.Fs.exists("/repo/.gluebot.toml")?
         assert std.sys.Fs.exists("/repo/.agents/skills/scout/SKILL.md")?
@@ -51,7 +51,7 @@ test "full board lifecycle with MemFs (init -> propose -> promote -> claim -> re
         assert std.sys.Fs.exists("/repo/.cursor/rules/gluebot.mdc")?
 
         let cfg = load_config("/repo")
-        assert cfg.board_dir == "/repo/.board"
+        assert cfg.board_dir == "/repo/.gluebot"
         assert next_id(cfg, "PROP") == "PROP-001"
         assert next_id(cfg, "TASK") == "TASK-001"
 
@@ -103,7 +103,7 @@ test "full board lifecycle with MemFs (init -> propose -> promote -> claim -> re
         assert prom1.task_id == "TASK-001"
         assert prom1.task_kind == "bug"
         assert prom1.task_path.contains("bug-crash-on-empty-config.md")
-        assert !std.sys.Fs.exists("/repo/.board/proposals/${p1.filename}")?
+        assert !std.sys.Fs.exists("/repo/.gluebot/proposals/${p1.filename}")?
         assert std.sys.Fs.exists(prom1.proposal_archive_path)?
 
         // Promote PROP-002 blocked by TASK-001.
@@ -184,7 +184,7 @@ test "full board lifecycle with MemFs (init -> propose -> promote -> claim -> re
 
 test "lint detects and auto-fixes formatting issues" {
     provide { std.sys.MemFs } {
-        let _ = init_board("/repo", ".board", ["core"], "none")?
+        let _ = init_board("/repo", ".gluebot", ["core"], "none")?
         let cfg = load_config("/repo")
         let bad = """
 ---
@@ -200,7 +200,7 @@ updated: 2026-12-29
 
 - [ ] Something
 """
-        write_text_file("/repo/.board/backlog/TASK-001-bad.md", bad)?
+        write_text_file("/repo/.gluebot/backlog/TASK-001-bad.md", bad)?
         let found = lint_board(cfg, false)
         assert found.len() >= 3
 
@@ -213,7 +213,7 @@ updated: 2026-12-29
 
 test "mcp session handles initialize, tools/list, tools/call, prompts/get, resources/read" {
     provide { std.sys.MemFs } {
-        let _ = init_board("/repo", ".board", ["core"], "none")?
+        let _ = init_board("/repo", ".gluebot", ["core"], "none")?
         let cfg = load_config("/repo")
         let session = build_mcp_session()?
 
@@ -289,7 +289,7 @@ fn make_test_task(id: str, lane: str, priority: str, move blocked_by: Vec<str>) 
         id: id.clone(),
         title: "Task $id",
         filename: "$id.md",
-        rel_path: ".board/backlog/$id.md",
+        rel_path: ".gluebot/backlog/$id.md",
         kind: "task",
         section: "backlog",
         status: "backlog",
@@ -391,17 +391,17 @@ test "all 6 roles render with board paths, frontmatter, cursor rule, and pipelin
     let names = role_names()
     assert names.len() == 6
     for role in names {
-        let skill = render_skill_md(role, ".board", ".board/lanes.md", ".board/state.md")
+        let skill = render_skill_md(role, ".gluebot", ".gluebot/lanes.md", ".gluebot/state.md")
         assert skill is .Some(_)
         if skill is .Some(s) {
             assert s.starts_with("---\nname: $role\n")
-            assert s.contains(".board")
+            assert s.contains(".gluebot")
         }
     }
-    let cursor = render_cursor_rule(".board", ".board/lanes.md", ".board/state.md")
+    let cursor = render_cursor_rule(".gluebot", ".gluebot/lanes.md", ".gluebot/state.md")
     assert cursor.contains("gluebot")
-    assert cursor.contains(".board/lanes.md")
-    let pipe = render_pipeline_doc(".board", ".board/lanes.md", ".board/state.md")
+    assert cursor.contains(".gluebot/lanes.md")
+    let pipe = render_pipeline_doc(".gluebot", ".gluebot/lanes.md", ".gluebot/state.md")
     assert pipe.contains("proposals/")
     assert pipe.contains("in-progress/")
 }

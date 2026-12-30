@@ -5,7 +5,7 @@ A standalone, zero-monorepo-dependency **VS Code / Cursor / Antigravity IDE** ex
 ## Features
 
 - **Activity Bar → Gluebot → Board** (`gluebot.board`): Proposals, Approvals, Blocked, Active Blockers, Backlog, In Progress, Done, Archive, Rejected.
-- **Auto-discovery**: Finds `.board/`, `board/`, or `tools/planner/board/` automatically (override with `gluebot.boardDir`).
+- **Auto-discovery**: Finds `.gluebot/`, `.board/`, `board/`, or `tools/planner/board/` automatically (override with `gluebot.boardDir`).
 - **Context-menu & toolbar actions**: New proposal modal, promote/reject/delete proposal, move/archive/restore/delete task, set priority, toggle approval, filter board, and **Start role session…** (`scout`, `pm`, `supervisor`, `build`, `review`, `architect`).
 - **Live refresh**: Watches markdown files under the board directory via `vscode.workspace.fs` (works locally and in WSL remote workspaces).
 

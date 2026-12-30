@@ -13,9 +13,9 @@ pub fn default_config(repo_root: str) -> Config {
     let root = normalize_root(repo_root)
     Config {
         repo_root: root.clone(),
-        board_dir: std.path.join(root, ".board"),
-        lanes_file: std.path.join(root, ".board/lanes.md"),
-        state_file: std.path.join(root, ".board/state.md"),
+        board_dir: std.path.join(root, ".gluebot"),
+        lanes_file: std.path.join(root, ".gluebot/lanes.md"),
+        state_file: std.path.join(root, ".gluebot/state.md"),
         max_claim: 8,
     }
 }
@@ -94,6 +94,17 @@ pub fn load_config(repo_root: str) -> Config needs { std.sys.Fs } {
     }
 
     // Auto-discover common board layouts when .gluebot.toml is absent.
+    let dot_gluebot = std.path.join(root, ".gluebot")
+    if std.sys.Fs.exists(dot_gluebot) catch { std.sys.IoError { .. } => false } {
+        return Config {
+            repo_root: root.clone(),
+            board_dir: dot_gluebot.clone(),
+            lanes_file: std.path.join(dot_gluebot, "lanes.md"),
+            state_file: std.path.join(dot_gluebot, "state.md"),
+            max_claim: 8,
+        }
+    }
+
     let dot_board = std.path.join(root, ".board")
     if std.sys.Fs.exists(dot_board) catch { std.sys.IoError { .. } => false } {
         return Config {

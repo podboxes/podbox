@@ -29,9 +29,10 @@ export function isTaskFolder(section: BoardSection): section is TaskFolder {
 /**
  * Resolves the board root directory for a workspace.
  * Checks `gluebot.boardDir` setting first, then auto-discovers:
- *   1. `.board/`
- *   2. `board/`
- *   3. `tools/planner/board/`
+ *   1. `.gluebot/`
+ *   2. `.board/`
+ *   3. `board/`
+ *   4. `tools/planner/board/`
  */
 export async function findBoardRootUri(
   workspaceFolders: readonly WorkspaceFolder[] | undefined
@@ -48,7 +49,7 @@ export async function findBoardRootUri(
       const candidate = vscode.Uri.joinPath(folder.uri, configured);
       if (await pathExists(candidate)) return candidate;
     }
-    for (const rel of ['.board', 'board', 'tools/planner/board']) {
+    for (const rel of ['.gluebot', '.board', 'board', 'tools/planner/board']) {
       const candidate = vscode.Uri.joinPath(folder.uri, rel);
       if (await pathExists(candidate)) return candidate;
     }

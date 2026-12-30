@@ -1,8 +1,8 @@
 {
   "name": "gluebot-vscode",
   "displayName": "Gluebot",
-  "description": "Flat-file markdown agent board in VS Code, Cursor, and Antigravity IDE. Works with .board/, board/, or tools/planner/board/.",
-  "version": "1.0.0-alpha.3",
+  "description": "Flat-file markdown agent board in VS Code, Cursor, and Antigravity IDE. Works with .gluebot/, .board/, board/, or tools/planner/board/.",
+  "version": "1.0.0-alpha.4",
   "publisher": "podbox",
   "repository": {
     "type": "git",
@@ -164,7 +164,7 @@
         "gluebot.boardDir": {
           "type": "string",
           "default": "",
-          "description": "Optional workspace-relative path to the board directory (e.g. .board or board). Leave empty to auto-discover .board/, board/, or tools/planner/board/."
+          "description": "Optional workspace-relative path to the board directory (e.g. .gluebot or .board). Leave empty to auto-discover .gluebot/, .board/, board/, or tools/planner/board/."
         }
       }
     },

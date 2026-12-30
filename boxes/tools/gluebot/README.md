@@ -40,13 +40,13 @@ gluebot init
 ```
 
 Scaffolds:
-- `.board/` (`proposals/`, `proposals/promoted/`, `proposals/rejected/`, `backlog/`, `in-progress/`, `done/`, `archive/`, `lanes.md`, `state.md`, `_TEMPLATE.md`)
+- `.gluebot/` (`proposals/`, `proposals/promoted/`, `proposals/rejected/`, `backlog/`, `in-progress/`, `done/`, `archive/`, `lanes.md`, `state.md`, `_TEMPLATE.md`)
 - `.gluebot.toml`
 - Agent skills/rules (`.agents/skills/`, `.claude/skills/`, `.cursor/rules/gluebot.mdc`)
 
 Use `--agents skills|claude|cursor|none` to pick a subset, or `--board <dir>` to customize the board path.
 
-Without `.gluebot.toml`, `gluebot` auto-discovers `.board/`, `board/`, and `tools/planner/board/`.
+Without `.gluebot.toml`, `gluebot` auto-discovers `.gluebot/`, `.board/`, `board/`, and `tools/planner/board/`.
 
 ## Connect via MCP
 
