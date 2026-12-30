@@ -6,12 +6,15 @@ pub fn help_text() -> str {
 gluebot v${gluebot_version()} — flat-file agent board, workflow roles, and stdio MCP server
 
 Usage:
-  gluebot init [--root DIR] [--board DIR] [--agents all|skills|claude|cursor|none] [--lanes a,b,c]
+  gluebot init [--root DIR] [--board DIR] [--agents all|skills|claude|cursor|none] [--lanes a,b,c] [--mcp]
+  gluebot scan [--root DIR] [--json]
+  gluebot doctor [--root DIR] [--json]
+  gluebot install-mcp [--root DIR] [--target all|cursor|gemini]
   gluebot status [--root DIR] [--json]
   gluebot list [--root DIR] [--section S] [--lane L] [--priority P] [--eligible] [--json]
   gluebot next-id <PROP|TASK> [--root DIR]
   gluebot lint [--root DIR] [--fix]
-  gluebot prompt <scout|pm|supervisor|build|review|architect> [--root DIR] [--focus TEXT]
+  gluebot prompt <scout|pm|supervisor|build|review|architect> [--root DIR] [--focus TEXT] [--diff REF]
   gluebot mcp [--root DIR]
   gluebot upgrade [--version VER]
   gluebot --version
@@ -105,7 +108,65 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
                     return 1
                 },
             }
-            let out = "Initialized gluebot board at $board_rel (${created.len()} file(s) created).\n\n${render_mcp_setup_snippets()}"
+            let out = "Initialized gluebot board at $board_rel (${created.len()} file(s) created).\n"
+            if has_flag(rest, "--mcp") {
+                let mcp_res = install_mcp_configs(root, "all") catch {
+                    std.sys.IoError { .. } => [],
+                }
+                for r in mcp_res {
+                    out.push("  MCP ${r.status}: ${r.path}\n")
+                }
+                out.push("\n")
+            } else {
+                out.push("\n${render_mcp_setup_snippets()}")
+            }
+            std.sys.Stdio.write_out(out)?
+            0
+        },
+        "scan" => {
+            let cfg = load_config(root)
+            let path = write_context_json(cfg) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("gluebot scan failed: could not write context.json")
+                    return 1
+                },
+            }
+            let ctx = scan_context(cfg)
+            if has_flag(rest, "--json") {
+                std.sys.Stdio.write_out("${std.json.encode<RepoContext>(ctx)}\n")?
+            } else {
+                let out = "Wrote repo context to $path\n"
+                out.push("  decisions:    ${std.text.join(ctx.decisions, ", ")}\n")
+                out.push("  docs:         ${std.text.join(ctx.docs, ", ")}\n")
+                out.push("  architecture: ${std.text.join(ctx.architecture, ", ")}\n")
+                out.push("  guides:       ${std.text.join(ctx.guides, ", ")}\n")
+                out.push("  commands:     ${std.text.join(ctx.commands, ", ")}\n")
+                std.sys.Stdio.write_out(out)?
+            }
+            0
+        },
+        "doctor" => {
+            let cfg = load_config(root)
+            let report = run_doctor(cfg)
+            if has_flag(rest, "--json") {
+                std.sys.Stdio.write_out("${std.json.encode<DoctorReport>(report)}\n")?
+            } else {
+                std.sys.Stdio.write_out(format_doctor_text(report))?
+            }
+            if report.ok { 0 } else { 1 }
+        },
+        "install-mcp" => {
+            let target = flag_value(rest, "--target", "all")
+            let results = install_mcp_configs(root, target) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("gluebot install-mcp failed: filesystem error")
+                    return 1
+                },
+            }
+            let out = ""
+            for r in results {
+                out.push("[${r.status}] ${r.path}\n")
+            }
             std.sys.Stdio.write_out(out)?
             0
         },
@@ -175,9 +236,42 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             let mode = flag_value(rest, "--mode", "enhancement")
             let task_id = flag_value(rest, "--task", "")
             let scope = flag_value(rest, "--scope", "")
+            let diff_ref = flag_value(rest, "--diff", "")
             let cfg = load_config(root)
-            if render_role(role, cfg.board_dir, cfg.lanes_file, cfg.state_file, focus, mode, task_id, scope) is .Some(text) {
-                std.sys.Stdio.write_out("$text\n")?
+            let effective_scope = scope.clone()
+            if !diff_ref.is_empty() {
+                let dcmd = std.sys.Command {
+                    program: "git",
+                    args: ["diff", "--name-only", diff_ref.clone()],
+                    cwd: cfg.repo_root.clone(),
+                    env: .None,
+                    stdout: .Capture,
+                    stderr: .Null,
+                    timeout_ns: 0,
+                    raw_win_args: .None,
+                }
+                let ran = std.sys.Process.run(dcmd) catch {
+                    std.sys.IoError { .. } | std.sys.Nonzero { .. } => {
+                        return 1
+                    },
+                }
+                let changed = std.bytes.to_str(ran.stdout) catch { _ => "" }
+                let changed_t = changed.trim()
+                if !changed_t.is_empty() {
+                    if effective_scope.is_empty() {
+                        effective_scope = "git diff $diff_ref:\n$changed_t"
+                    } else {
+                        effective_scope.push("\n\ngit diff $diff_ref:\n$changed_t")
+                    }
+                }
+            }
+            if render_role(role, cfg.board_dir, cfg.lanes_file, cfg.state_file, focus, mode, task_id, effective_scope) is .Some(text) {
+                let ctx_hint = if path_exists_safe(context_json_path(cfg.board_dir)) {
+                    "\n---\nRepo context index: `${context_json_path(cfg.board_dir)}` (or MCP resource `gluebot://context`).\n"
+                } else {
+                    ""
+                }
+                std.sys.Stdio.write_out("$text$ctx_hint\n")?
                 0
             } else {
                 std.sys.Stdio.eprintln("unknown role '$role' (expected: scout, pm, supervisor, build, review, architect)")

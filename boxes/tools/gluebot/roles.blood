@@ -187,6 +187,35 @@ pub fn render_skill_md(role: str, board_dir: str, lanes_file: str, state_file: s
     .Some("---\nname: $role\ndescription: $desc\n---\n\n$body")
 }
 
+pub fn render_gluebot_cli_skill_md(board_dir: str, lanes_file: str, state_file: str) -> str {
+    """
+---
+name: gluebot
+description: Operate the gluebot flat-file board, run health checks, lint frontmatter, scan repo context (ADRs/docs/commands), and manage MCP wiring.
+---
+
+# gluebot CLI & MCP reference
+
+Board directory: `$board_dir` | Lanes: `$lanes_file` | State: `$state_file` | Context index: `$board_dir/context.json`
+
+## CLI commands agents can run
+- `gluebot doctor [--json]` — verify `.gluebot.toml`, board directories, lint status, `context.json` paths, and agent/MCP wiring.
+- `gluebot lint [--fix]` — check (and optionally auto-fix) frontmatter, IDs, statuses, lanes, and stale proposals.
+- `gluebot scan [--json]` — re-scan repo for ADRs, docs, architecture/topology guides, and test/lint commands; updates `$board_dir/context.json`.
+- `gluebot status [--json]` — board counts and supervisor `next_pick`.
+- `gluebot list [--section S] [--lane L] [--priority P] [--eligible] [--json]` — filter and list items.
+- `gluebot next-id <PROP|TASK>` — scan all 7 folders and print the next safe ID.
+- `gluebot prompt <scout|pm|supervisor|build|review|architect> [--focus TEXT] [--diff REF]` — print parameterized role prompt.
+- `gluebot install-mcp [--target all|cursor|gemini]` — merge the `gluebot` MCP entry into `.cursor/mcp.json` / `.gemini/settings.json`.
+
+## MCP tools
+`board_status`, `list_items`, `get_item`, `create_proposal`, `promote_proposal`, `reject_proposal`, `claim_task`, `claim_next`, `complete_task`, `return_task`, `lint_board`, `scan_context`, `doctor`
+
+## MCP resources
+`gluebot://status`, `gluebot://lanes`, `gluebot://state`, `gluebot://pipeline`, `gluebot://context`
+"""
+}
+
 pub fn render_cursor_rule(board_dir: str, lanes_file: str, state_file: str) -> str {
     """
 ---
@@ -202,7 +231,9 @@ This repo uses a flat-file markdown board at `$board_dir` where **folder locatio
 
 - Lanes & tie-break order: `$lanes_file`
 - Recent baton passes: `$state_file`
-- Prefer `gluebot` MCP tools (`board_status`, `list_items`, `get_item`, `create_proposal`, `promote_proposal`, `reject_proposal`, `claim_task`, `complete_task`, `return_task`, `lint_board`) over manual file moves.
+- Repo context (ADRs, docs, guides, commands): `$board_dir/context.json` (refresh with `gluebot scan` or `scan_context` MCP tool)
+- Prefer `gluebot` MCP tools (`board_status`, `list_items`, `get_item`, `create_proposal`, `promote_proposal`, `reject_proposal`, `claim_task`, `claim_next`, `complete_task`, `return_task`, `lint_board`, `scan_context`, `doctor`) over manual file moves.
+- CLI helpers: `gluebot doctor`, `gluebot lint [--fix]`, `gluebot scan`, `gluebot status --json`, `gluebot next-id <PROP|TASK>`.
 - Roles available via MCP prompts or `gluebot prompt <role>`:
   - `scout` — read-only scan for enhancements/defects -> `proposals/`
   - `pm` — triage `proposals/` -> `backlog/` or `proposals/rejected/`

@@ -78,6 +78,27 @@ pub fn build_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
 {"type":"object","properties":{"fix":{"type":"boolean"}},"additionalProperties":false}
 """)?,
         ),
+        mcp.Tool.new(
+            "claim_next",
+            "Atomically pick and claim the highest-priority eligible backlog task (optionally filtered by lane), returning full item detail and repo context.",
+            schema_obj("""
+{"type":"object","properties":{"lane":{"type":"string"}},"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "scan_context",
+            "Scan the repo for ADRs, docs, architecture guides, and test/lint commands, writing <board_dir>/context.json.",
+            schema_obj("""
+{"type":"object","properties":{},"additionalProperties":false}
+""")?,
+        ),
+        mcp.Tool.new(
+            "doctor",
+            "Check .gluebot.toml, board directories, lint status, context.json paths, and agent/MCP wiring.",
+            schema_obj("""
+{"type":"object","properties":{},"additionalProperties":false}
+""")?,
+        ),
     ]
 
     let prompts: Vec<mcp.Prompt> = [
@@ -150,6 +171,12 @@ pub fn build_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
             name: "Pipeline Reference",
             description: .Some("Folder-as-permission model and role matrix."),
             mime_type: .Some("text/markdown"),
+        },
+        mcp.Resource {
+            uri: "gluebot://context",
+            name: "Repo Context",
+            description: .Some("Discovered ADRs, docs, architecture guides, and test/lint commands from context.json."),
+            mime_type: .Some("application/json"),
         },
     ]
 
@@ -257,6 +284,13 @@ fn dispatch_resource(cfg: Config, uri: str) -> Option<mcp.Resource.Contents> nee
             let text = render_pipeline_doc(cfg.board_dir, cfg.lanes_file, cfg.state_file)
             .Some(.Text { uri: uri.clone(), mime_type: .Some("text/markdown"), text: text })
         },
+        "gluebot://context" => {
+            let json = match (load_context_json_text(cfg)) {
+                .Some(t) => t,
+                .None => "${std.json.encode<RepoContext>(scan_context(cfg))}\n",
+            }
+            .Some(.Text { uri: uri.clone(), mime_type: .Some("application/json"), text: json })
+        },
         _ => .None,
     }
 }
@@ -322,6 +356,19 @@ struct CompleteTaskArgs {
 struct ReturnTaskArgs {
     task_id: str
     blocker_note: Option<str> = .None
+}
+
+@derive(std.Json)
+struct ClaimNextArgs {
+    lane: Option<str> = .None
+}
+
+@derive(std.Json)
+struct ClaimNextPayload {
+    item: BoardItem
+    path: str
+    raw: str
+    context: RepoContext
 }
 
 @derive(Copy, std.Json)
@@ -451,7 +498,8 @@ fn dispatch_tool(cfg: Config, today: str, name: str, args_raw: str) -> mcp.Tool.
             let args = std.json.decode<CompleteTaskArgs>(args_raw) catch {
                 std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for complete_task")
             }
-            let res = complete_task(cfg, args.task_id, args.handoff_notes ?? "", args.force ?? false, today) catch {
+            let head = git_head_short_fs(cfg.repo_root)
+            let res = complete_task(cfg, args.task_id, args.handoff_notes ?? "", args.force ?? false, today, head) catch {
                 BoardError { message } => return mcp.Tool.Result.error(message),
                 std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error completing task."),
             }
@@ -474,6 +522,29 @@ fn dispatch_tool(cfg: Config, today: str, name: str, args_raw: str) -> mcp.Tool.
             let issues = lint_board(cfg, args.fix ?? false)
             let count = issues.len()
             mcp.Tool.Result.text(std.json.encode<LintPayload>(LintPayload { issues: issues, count: count }))
+        },
+        "claim_next" => {
+            let args = std.json.decode<ClaimNextArgs>(args_raw) catch {
+                std.json.Bad { .. } => return mcp.Tool.Result.error("Invalid arguments for claim_next")
+            }
+            let res = claim_next_task(cfg, args.lane ?? "", today) catch {
+                BoardError { message } => return mcp.Tool.Result.error(message),
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error claiming next task."),
+            }
+            let ctx = scan_context(cfg)
+            let payload = ClaimNextPayload { item: res.0, path: res.2, raw: res.1, context: ctx }
+            mcp.Tool.Result.text(std.json.encode<ClaimNextPayload>(payload))
+        },
+        "scan_context" => {
+            let _ = write_context_json(cfg) catch {
+                std.sys.IoError { .. } => return mcp.Tool.Result.error("Filesystem error writing context.json."),
+            }
+            let ctx = scan_context(cfg)
+            mcp.Tool.Result.text(std.json.encode<RepoContext>(ctx))
+        },
+        "doctor" => {
+            let report = run_doctor(cfg)
+            mcp.Tool.Result.text(std.json.encode<DoctorReport>(report))
         },
         _ => mcp.Tool.Result.error("Unknown tool: $name"),
     }

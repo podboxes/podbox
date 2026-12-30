@@ -2,7 +2,7 @@
   "name": "gluebot-vscode",
   "displayName": "Gluebot",
   "description": "Flat-file markdown agent board in VS Code, Cursor, and Antigravity IDE. Works with .gluebot/, .board/, board/, or tools/planner/board/.",
-  "version": "1.0.0-alpha.7",
+  "version": "1.0.0-alpha.8",
   "publisher": "podbox",
   "repository": {
     "type": "git",

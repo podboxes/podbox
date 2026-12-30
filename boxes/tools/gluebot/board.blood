@@ -103,13 +103,13 @@ pub fn init_board(
     let lanes_path = std.path.join(board_dir, "lanes.md")
     if !std.sys.Fs.exists(lanes_path)? {
         write_text_file(lanes_path, render_lanes_template(lanes))?
-        created.push(lanes_path)
+        created.push(lanes_path.clone())
     }
 
     let state_path = std.path.join(board_dir, "state.md")
     if !std.sys.Fs.exists(state_path)? {
         write_text_file(state_path, render_state_template())?
-        created.push(state_path)
+        created.push(state_path.clone())
     }
 
     let task_tpl = std.path.join(board_dir, "_TEMPLATE.md")
@@ -125,19 +125,27 @@ pub fn init_board(
     }
 
     let cfg_path = std.path.join(repo_root, ".gluebot.toml")
+    let lanes_rel_doc = std.path.join(board_dir_rel, "lanes.md")
+    let state_rel_doc = std.path.join(board_dir_rel, "state.md")
     if !std.sys.Fs.exists(cfg_path)? {
-        let lanes_rel = std.path.join(board_dir_rel, "lanes.md")
-        let state_rel = std.path.join(board_dir_rel, "state.md")
-        write_text_file(cfg_path, format_config_toml(board_dir_rel, lanes_rel, state_rel, 8))?
+        write_text_file(cfg_path, format_config_toml(board_dir_rel, lanes_rel_doc, state_rel_doc, 8))?
         created.push(cfg_path)
     }
+
+    let scan_cfg = Config {
+        repo_root: normalize_root(repo_root),
+        board_dir: board_dir.clone(),
+        lanes_file: lanes_path.clone(),
+        state_file: state_path.clone(),
+        max_claim: 8,
+    }
+    let ctx_path = write_context_json(scan_cfg)?
+    created.push(ctx_path)
 
     let mode = std.text.ascii_lower_str(agents_mode.trim())
     let write_skills = mode == "all" || mode == "skills"
     let write_claude = mode == "all" || mode == "claude"
     let write_cursor = mode == "all" || mode == "cursor"
-    let lanes_rel_doc = std.path.join(board_dir_rel, "lanes.md")
-    let state_rel_doc = std.path.join(board_dir_rel, "state.md")
 
     if write_skills {
         for role in role_names() {
@@ -149,6 +157,11 @@ pub fn init_board(
                 created.push(path)
             }
         }
+        let cli_dir = std.path.join(repo_root, ".agents/skills/gluebot")
+        std.sys.Fs.make_dir_all(cli_dir)?
+        let cli_path = std.path.join(cli_dir, "SKILL.md")
+        write_text_file(cli_path, render_gluebot_cli_skill_md(board_dir_rel, lanes_rel_doc, state_rel_doc))?
+        created.push(cli_path)
     }
 
     if write_claude {
@@ -161,6 +174,11 @@ pub fn init_board(
                 created.push(path)
             }
         }
+        let cli_dir = std.path.join(repo_root, ".claude/skills/gluebot")
+        std.sys.Fs.make_dir_all(cli_dir)?
+        let cli_path = std.path.join(cli_dir, "SKILL.md")
+        write_text_file(cli_path, render_gluebot_cli_skill_md(board_dir_rel, lanes_rel_doc, state_rel_doc))?
+        created.push(cli_path)
     }
 
     if write_cursor {
@@ -788,12 +806,66 @@ pub fn claim_task(
     dest
 }
 
+pub fn claim_next_task(
+    cfg: Config,
+    lane_filter: str,
+    today: str,
+) -> (BoardItem, str, str) needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
+    let snap = scan_board(cfg)
+    let done_ids: Vec<str> = []
+    for item in snap.items {
+        if item.section == "done" || item.section == "archive" {
+            done_ids.push(item.id.clone())
+        }
+    }
+
+    let picked: Option<BoardItem> = .None
+    for item in snap.items {
+        if item.section != "backlog" {
+            continue
+        }
+        if !lane_filter.is_empty() && item.lane != lane_filter {
+            continue
+        }
+        if !item.is_eligible(done_ids, snap.lanes) {
+            continue
+        }
+        if picked is .Some(cur) {
+            let cur_p = parse_priority(cur.priority) ?? Priority.Normal
+            let new_p = parse_priority(item.priority) ?? Priority.Normal
+            if priority_rank(new_p) < priority_rank(cur_p) {
+                picked = .Some(item.clone())
+            }
+        } else {
+            picked = .Some(item.clone())
+        }
+    }
+
+    let .Some(target) = picked else {
+        let msg = if lane_filter.is_empty() {
+            "No eligible backlog tasks found."
+        } else {
+            "No eligible backlog tasks found in lane '$lane_filter'."
+        }
+        fail BoardError { message: msg }
+    }
+
+    let dest = claim_task(cfg, target.id, today)?
+    let raw = std.sys.Fs.read_text(dest) catch { _ => "" }
+    let updated = target.clone()
+    updated.section = "in-progress"
+    updated.status = "in-progress"
+    updated.updated = today.clone()
+    (updated, raw, dest)
+}
+
 pub fn complete_task(
     cfg: Config,
     task_id: str,
     handoff_notes: str,
     force: bool,
     today: str,
+    completed_commit: str = "",
 ) -> CompleteResult needs { std.sys.Fs } fails { BoardError, std.sys.IoError } {
     let .Some((_, fname, path)) = find_item_file(cfg, task_id, ["in-progress"]) else {
         fail BoardError { message: "Task $task_id not found in in-progress/. Claim it first." }
@@ -809,6 +881,9 @@ pub fn complete_task(
 
     doc_set_field(mut doc, "status", "done")
     doc_set_field(mut doc, "updated", today)
+    if !completed_commit.trim().is_empty() {
+        doc_set_field(mut doc, "completed_commit", completed_commit.trim())
+    }
     if !handoff_notes.trim().is_empty() {
         doc.body = replace_section(doc.body, "Agent Handoff Notes", handoff_notes.trim())
     }

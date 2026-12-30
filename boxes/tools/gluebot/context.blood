@@ -1,0 +1,337 @@
+// Repo context discovery (.gluebot/context.json), health checks (doctor),
+// git HEAD lookup (pure Fs), and MCP client config registration.
+namespace gluebot
+
+@derive(std.Json)
+pub struct RepoContext {
+    pub decisions: Vec<str>
+    pub docs: Vec<str>
+    pub architecture: Vec<str>
+    pub guides: Vec<str>
+    pub commands: Vec<str>
+}
+
+@derive(std.Json)
+pub struct DoctorCheck {
+    pub name: str
+    pub ok: bool
+    pub detail: str
+}
+
+@derive(std.Json)
+pub struct DoctorReport {
+    pub ok: bool
+    pub board_dir: str
+    pub checks: Vec<DoctorCheck>
+}
+
+@derive(std.Json)
+pub struct McpInstallResult {
+    pub path: str
+    pub status: str
+}
+
+fn path_exists_safe(p: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false }
+}
+
+fn push_if_exists(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let full = std.path.join(root, rel)
+    if path_exists_safe(full) && !vec_contains_str(out, rel) {
+        out.push(rel.clone())
+    }
+}
+
+fn detect_commands(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let cmds: Vec<str> = []
+
+    let pkg_json = std.path.join(root, "package.json")
+    if path_exists_safe(pkg_json) {
+        let raw = std.sys.Fs.read_text(pkg_json) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+        let runner = if path_exists_safe(std.path.join(root, "bun.lock")) || path_exists_safe(std.path.join(root, "bun.lockb")) {
+            "bun run"
+        } else if path_exists_safe(std.path.join(root, "pnpm-lock.yaml")) {
+            "pnpm"
+        } else {
+            "npm run"
+        }
+        for key in ["test", "lint", "typecheck", "build"] {
+            if raw.contains("\"$key\":") {
+                cmds.push("$runner $key")
+            }
+        }
+    }
+
+    if path_exists_safe(std.path.join(root, "Cargo.toml")) {
+        cmds.push("cargo test")
+        cmds.push("cargo clippy")
+    }
+
+    if path_exists_safe(std.path.join(root, "pyproject.toml")) {
+        cmds.push("pytest")
+    }
+
+    if path_exists_safe(std.path.join(root, "package.blood")) {
+        cmds.push("blood test")
+        cmds.push("blood build")
+    }
+
+    if path_exists_safe(std.path.join(root, "Makefile")) {
+        cmds.push("make test")
+    }
+
+    cmds
+}
+
+pub fn scan_context(cfg: Config) -> RepoContext needs { std.sys.Fs } {
+    let root = cfg.repo_root
+    let decisions: Vec<str> = []
+    let docs: Vec<str> = []
+    let architecture: Vec<str> = []
+    let guides: Vec<str> = []
+
+    for dir in ["docs/decisions", "docs/adr", "docs/adrs", "adr", "decisions"] {
+        let idx = "$dir/INDEX.md"
+        push_if_exists(root, idx, mut decisions)
+        push_if_exists(root, dir, mut decisions)
+    }
+
+    for rel in ["docs", "doc", "documentation"] {
+        push_if_exists(root, rel, mut docs)
+    }
+
+    for rel in ["ARCHITECTURE.md", "TOPOLOGY.md", "docs/architecture", "docs/00-TOPOLOGY.md"] {
+        push_if_exists(root, rel, mut architecture)
+    }
+
+    for rel in ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTING.md", ".cursorrules", "README.md"] {
+        push_if_exists(root, rel, mut guides)
+    }
+
+    let commands = detect_commands(root)
+
+    RepoContext {
+        decisions: decisions,
+        docs: docs,
+        architecture: architecture,
+        guides: guides,
+        commands: commands,
+    }
+}
+
+pub fn context_json_path(board_dir: str) -> str {
+    std.path.join(board_dir, "context.json")
+}
+
+pub fn write_context_json(cfg: Config) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ctx = scan_context(cfg)
+    let path = context_json_path(cfg.board_dir)
+    std.sys.Fs.make_dir_all(cfg.board_dir)?
+    let json = "${std.json.encode<RepoContext>(ctx)}\n"
+    write_text_file(path, json)?
+    path
+}
+
+pub fn load_context_json_text(cfg: Config) -> Option<str> needs { std.sys.Fs } {
+    let path = context_json_path(cfg.board_dir)
+    if !path_exists_safe(path) {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    if text.trim().is_empty() {
+        .None
+    } else {
+        .Some(text)
+    }
+}
+
+pub fn git_head_short_fs(repo_root: str) -> str needs { std.sys.Fs } {
+    let head_path = std.path.join(repo_root, ".git/HEAD")
+    if !path_exists_safe(head_path) {
+        return ""
+    }
+    let raw = std.sys.Fs.read_text(head_path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return "" }
+    let t = raw.trim()
+    let sha = if t.starts_with("ref:") {
+        let ref_rel = t[4..t.len()].trim()
+        let ref_path = std.path.join(repo_root, ".git/$ref_rel")
+        if path_exists_safe(ref_path) {
+            let rraw = std.sys.Fs.read_text(ref_path) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+            rraw.trim().clone()
+        } else {
+            ""
+        }
+    } else {
+        t.clone()
+    }
+    if sha.len() >= 7 {
+        sha[0..7].clone()
+    } else {
+        sha
+    }
+}
+
+fn count_stale_context_paths(cfg: Config) -> u64 needs { std.sys.Fs } {
+    let raw = load_context_json_text(cfg) ?? return 0
+    let ctx = std.json.decode<RepoContext>(raw) catch { std.json.Bad { .. } => return 0 }
+    let stale: u64 = 0
+    for p in ctx.decisions {
+        if !path_exists_safe(std.path.join(cfg.repo_root, p)) { stale += 1 }
+    }
+    for p in ctx.docs {
+        if !path_exists_safe(std.path.join(cfg.repo_root, p)) { stale += 1 }
+    }
+    for p in ctx.architecture {
+        if !path_exists_safe(std.path.join(cfg.repo_root, p)) { stale += 1 }
+    }
+    for p in ctx.guides {
+        if !path_exists_safe(std.path.join(cfg.repo_root, p)) { stale += 1 }
+    }
+    stale
+}
+
+pub fn run_doctor(cfg: Config) -> DoctorReport needs { std.sys.Fs } {
+    let checks: Vec<DoctorCheck> = []
+    let all_ok = true
+
+    let toml_path = std.path.join(cfg.repo_root, ".gluebot.toml")
+    let has_toml = path_exists_safe(toml_path)
+    checks.push(DoctorCheck {
+        name: "config",
+        ok: has_toml,
+        detail: if has_toml { ".gluebot.toml found" } else { ".gluebot.toml missing (run gluebot init)" },
+    })
+    if !has_toml { all_ok = false }
+
+    let has_board = path_exists_safe(cfg.board_dir)
+    checks.push(DoctorCheck {
+        name: "board_dir",
+        ok: has_board,
+        detail: if has_board { "${cfg.board_dir} exists" } else { "${cfg.board_dir} missing" },
+    })
+    if !has_board { all_ok = false }
+
+    let issues = lint_board(cfg, false)
+    let lint_ok = issues.is_empty()
+    let lint_n = issues.len()
+    checks.push(DoctorCheck {
+        name: "lint",
+        ok: lint_ok,
+        detail: if lint_ok { "0 lint issues" } else { "$lint_n lint issue(s) (run gluebot lint)" },
+    })
+    if !lint_ok { all_ok = false }
+
+    let ctx_path = context_json_path(cfg.board_dir)
+    if path_exists_safe(ctx_path) {
+        let stale = count_stale_context_paths(cfg)
+        let ctx_ok = stale == 0
+        checks.push(DoctorCheck {
+            name: "context",
+            ok: ctx_ok,
+            detail: if ctx_ok { "context.json present and all paths exist" } else { "$stale stale path(s) in context.json (run gluebot scan)" },
+        })
+        if !ctx_ok { all_ok = false }
+    } else {
+        checks.push(DoctorCheck {
+            name: "context",
+            ok: false,
+            detail: "context.json missing (run gluebot scan)",
+        })
+        all_ok = false
+    }
+
+    let wired: Vec<str> = []
+    for candidate in [".agents/skills", ".claude/skills", ".cursor/rules/gluebot.mdc", ".cursor/mcp.json", ".gemini/settings.json"] {
+        if path_exists_safe(std.path.join(cfg.repo_root, candidate)) {
+            wired.push(candidate.clone())
+        }
+    }
+    let agent_ok = !wired.is_empty()
+    let wired_str = if wired.is_empty() { "none found (run gluebot init --mcp)" } else { std.text.join(wired, ", ") }
+    checks.push(DoctorCheck {
+        name: "agents",
+        ok: agent_ok,
+        detail: wired_str,
+    })
+
+    DoctorReport {
+        ok: all_ok,
+        board_dir: cfg.board_dir.clone(),
+        checks: checks,
+    }
+}
+
+pub fn format_doctor_text(report: DoctorReport) -> str {
+    let header = if report.ok { "gluebot doctor: OK" } else { "gluebot doctor: issues found" }
+    let out = "$header (${report.board_dir})\n"
+    for c in report.checks {
+        let mark = if c.ok { "ok" } else { "warn" }
+        out.push("  [$mark] ${c.name}: ${c.detail}\n")
+    }
+    out
+}
+
+fn merge_mcp_server_json(raw: str, bin_cmd: str) -> (str, str) {
+    let entry = "\"gluebot\": { \"command\": \"$bin_cmd\", \"args\": [\"mcp\"] }"
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return ("{\n  \"mcpServers\": {\n    $entry\n  }\n}\n", "created")
+    }
+    if trimmed.contains("\"gluebot\"") {
+        return (raw.clone(), "already-configured")
+    }
+    let ms_pos = trimmed.find("\"mcpServers\"") catch {
+        NotFound => return (raw.clone(), "skipped-unrecognized-json"),
+    }
+    let after = trimmed[ms_pos..trimmed.len()]
+    let brace_rel = after.find("{") catch {
+        NotFound => return (raw.clone(), "skipped-unrecognized-json"),
+    }
+    let insert_at = ms_pos + brace_rel + 1
+    let before = trimmed[0..insert_at]
+    let rest = trimmed[insert_at..trimmed.len()]
+    let rest_trim = rest.trim_start()
+    let sep = if rest_trim.starts_with("}") { "\n    $entry\n  " } else { "\n    $entry," }
+    ("$before$sep$rest\n", "updated")
+}
+
+pub fn install_mcp_configs(repo_root: str, target: str, bin_cmd: str = "gluebot") -> Vec<McpInstallResult> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mode = std.text.ascii_lower_str(target.trim())
+    let do_cursor = mode == "all" || mode == "cursor"
+    let do_gemini = mode == "all" || mode == "gemini"
+    let results: Vec<McpInstallResult> = []
+
+    if do_cursor {
+        let dir = std.path.join(repo_root, ".cursor")
+        std.sys.Fs.make_dir_all(dir)?
+        let p = std.path.join(dir, "mcp.json")
+        let existing = if path_exists_safe(p) {
+            std.sys.Fs.read_text(p) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+        } else {
+            ""
+        }
+        let pair = merge_mcp_server_json(existing, bin_cmd)
+        if pair.1 == "created" || pair.1 == "updated" {
+            write_text_file(p, pair.0)?
+        }
+        results.push(McpInstallResult { path: p, status: pair.1 })
+    }
+
+    if do_gemini {
+        let dir = std.path.join(repo_root, ".gemini")
+        std.sys.Fs.make_dir_all(dir)?
+        let p = std.path.join(dir, "settings.json")
+        let existing = if path_exists_safe(p) {
+            std.sys.Fs.read_text(p) catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+        } else {
+            ""
+        }
+        let pair = merge_mcp_server_json(existing, bin_cmd)
+        if pair.1 == "created" || pair.1 == "updated" {
+            write_text_file(p, pair.0)?
+        }
+        results.push(McpInstallResult { path: p, status: pair.1 })
+    }
+
+    results
+}
