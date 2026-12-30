@@ -16,6 +16,14 @@ curl -fsSL https://boxes.podbox.io/install/gluebot | sh
 
 Installs to `~/.local/bin/gluebot` (or `/usr/local/bin/gluebot` when run as root). Override with `GLUEBOT_INSTALL_DIR` or pin a release with `GLUEBOT_VERSION=1.0.0-beta.1`.
 
+To update an existing installation:
+
+```sh
+gluebot upgrade
+```
+
+*(Alias: `gluebot update`. Pass `--version <VER>` to pin a specific release.)*
+
 ## Core idea: folder location is the permission model
 
 ```text
@@ -92,6 +100,7 @@ claude mcp add gluebot -- gluebot mcp
 | `gluebot lint [--root DIR] [--fix]` | Lint (and optionally auto-fix) frontmatter, IDs, statuses, lanes, and stale proposals |
 | `gluebot prompt <role> [--root DIR] [--focus TEXT]` | Print a parameterized role prompt to stdout |
 | `gluebot mcp [--root DIR]` | Run the stdio MCP server |
+| `gluebot upgrade [--version VER]` | Upgrade `gluebot` in place via the official installer (alias: `update`) |
 
 ## MCP tools
 

@@ -13,6 +13,7 @@ Usage:
   gluebot lint [--root DIR] [--fix]
   gluebot prompt <scout|pm|supervisor|build|review|architect> [--root DIR] [--focus TEXT]
   gluebot mcp [--root DIR]
+  gluebot upgrade [--version VER]
   gluebot --version
   gluebot --help
 """
@@ -76,7 +77,7 @@ fn format_status_text(snap: BoardSnapshot) -> str {
     out
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.is_empty() || has_flag(args, "--help") || has_flag(args, "-h") || args[0] == "help" {
         std.sys.Stdio.write_out(help_text())?
@@ -191,6 +192,47 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
                 },
             }
             0
+        },
+        "upgrade" | "update" => {
+            let version = flag_value(rest, "--version", "")
+            let exe_path = std.sys.Process.self_path() catch {
+                std.sys.IoError { .. } => "",
+            }
+            let install_dir = if !exe_path.is_empty() {
+                std.path.parent(exe_path) ?? ""
+            } else {
+                ""
+            }
+            let env_prefix = ""
+            if !install_dir.is_empty() {
+                let escaped_dir = install_dir.replace("'", "'\\''")
+                env_prefix.push("GLUEBOT_INSTALL_DIR='${escaped_dir}' ")
+            }
+            if !version.is_empty() {
+                let escaped_ver = version.replace("'", "'\\''")
+                env_prefix.push("GLUEBOT_VERSION='${escaped_ver}' ")
+            }
+            let script = "curl -fsSL https://boxes.podbox.io/install/gluebot | ${env_prefix}sh"
+            let cmd = std.sys.Command {
+                program: "sh",
+                args: ["-c", script],
+                cwd: "",
+                env: .None,
+                stdout: .Inherit,
+                stderr: .Inherit,
+                timeout_ns: 0,
+                raw_win_args: .None,
+            }
+            let out = std.sys.Process.run_status(cmd) catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("gluebot upgrade failed: could not run installer")
+                    return 1
+                },
+            }
+            match (out.status) {
+                .Code { code } => code,
+                _ => 1,
+            }
         },
         _ => {
             std.sys.Stdio.eprintln("unknown command '$cmd'\n${help_text()}")
