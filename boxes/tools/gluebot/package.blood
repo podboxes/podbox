@@ -1,6 +1,6 @@
 Package {
     name: "gluebot"
-    version: "1.0.0-beta.3"
+    version: "1.0.0-alpha.4"
     entry: "gluebot.main"
     deps: [Dep { name: "mcp", source: .Blood }, Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }, Dep { name: "jsonrpc", source: .Blood }]
 }
