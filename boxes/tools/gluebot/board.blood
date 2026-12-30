@@ -892,7 +892,9 @@ pub fn lint_board(cfg: Config, fix: bool) -> Vec<LintIssue> needs { std.sys.Fs }
         }
     }
 
-    for section in all_sections() {
+    // Lint active sections only; skip historical archives (promoted/, rejected/, archive/).
+    // promoted/ is still pre-scanned above so stale-open-proposal detection remains active.
+    for section in ["proposals", "backlog", "in-progress", "done"] {
         let dir = section_dir(cfg.board_dir, section)
         let files = list_section_files(cfg, section)
         for fname in files {

@@ -1,0 +1,5 @@
+# gluebot configuration
+board_dir = ".gluebot"
+lanes_file = ".gluebot/lanes.md"
+state_file = ".gluebot/state.md"
+max_claim = 8

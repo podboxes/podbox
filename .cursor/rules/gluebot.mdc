@@ -1,0 +1,21 @@
+---
+description: gluebot flat-file agent board and workflow roles
+alwaysApply: false
+---
+
+# gluebot
+
+This repo uses a flat-file markdown board at `.gluebot` where **folder location is the permission model**:
+
+`proposals/` -> (pm) -> `backlog/` -> (supervisor) -> `in-progress/` -> (build) -> `done/`
+
+- Lanes & tie-break order: `.gluebot/lanes.md`
+- Recent baton passes: `.gluebot/state.md`
+- Prefer `gluebot` MCP tools (`board_status`, `list_items`, `get_item`, `create_proposal`, `promote_proposal`, `reject_proposal`, `claim_task`, `complete_task`, `return_task`, `lint_board`) over manual file moves.
+- Roles available via MCP prompts or `gluebot prompt <role>`:
+  - `scout` — read-only scan for enhancements/defects -> `proposals/`
+  - `pm` — triage `proposals/` -> `backlog/` or `proposals/rejected/`
+  - `supervisor` — pick highest-priority eligible lane, claim up to 8 tasks, fan out `build` workers, reconcile
+  - `build` — implement one locked task to Definition of Done -> `done/`
+  - `review` — adversarial verification of diff or completed batch -> PASS or defect `PROP-*`
+  - `architect` — one bounded cycle: scout -> pm -> supervisor -> review
