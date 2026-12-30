@@ -2,7 +2,7 @@
 # Installer for gluebot — flat-file agent board, workflow roles, and stdio MCP server.
 #
 # Usage:
-#   curl -fsSL https://boxes.podbox.com/gluebot/install | sh
+#   curl -fsSL https://boxes.podbox.io/install/gluebot | sh
 #   # or straight from GitHub:
 #   curl -fsSL https://raw.githubusercontent.com/podbox/podbox/main/boxes/tools/gluebot/install.sh | sh
 #
