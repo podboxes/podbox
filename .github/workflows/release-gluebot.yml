@@ -8,6 +8,7 @@ on:
       - "boxes/tools/gluebot/package.blood"
     tags:
       - "gluebot-v*"
+      - "!gluebot-vscode-*"
   workflow_dispatch:
     inputs:
       tag:

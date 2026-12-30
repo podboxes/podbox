@@ -58,11 +58,11 @@ sha256_file() {
 
 resolve_latest_tag() {
     api_url="https://api.github.com/repos/${REPO}/releases"
-    # Find the newest release tag starting with gluebot-v.
+    # Find the newest CLI release tag starting with gluebot-v<digit> (ignores gluebot-vscode-v*).
     tag="$(curl -fsSL "$api_url" \
-        | grep -o "\"tag_name\":[[:space:]]*\"${TAG_PREFIX}[^\"]*\"" \
+        | grep -o "\"tag_name\":[[:space:]]*\"${TAG_PREFIX}[0-9][^\"]*\"" \
         | head -n 1 \
-        | sed -E "s/.*\"(${TAG_PREFIX}[^\"]*)\".*/\1/")"
+        | sed -E "s/.*\"(${TAG_PREFIX}[0-9][^\"]*)\".*/\1/")"
     [ -n "$tag" ] || err "could not resolve latest ${TAG_PREFIX}* release from ${REPO}"
     printf '%s' "$tag"
 }
